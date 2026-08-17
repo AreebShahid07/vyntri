@@ -1,0 +1,213 @@
+"""End-to-end Vyntri model tests on a tiny real image dataset.
+
+Runs MobileNetV3-Small feature extraction on CPU; weights are downloaded on
+first use (cached by torch hub afterwards).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from vyntri import Vyntri
+from vyntri.exceptions import ConfigurationError, DatasetError, EvaluationError, SerializationError
+from conftest import make_image_dataset
+
+
+def _fast_model(tmp_path, **kwargs):
+    """Model on solid-color classes; very separable for a pretrained backbone."""
+    return Vyntri(seed=0, num_workers=0, **kwargs)
+
+
+def test_fit_and_evaluate_pipeline(tmp_path):
+    data = make_image_dataset(tmp_path / "train_data", classes=("red", "green", "blue", "yellow"), per_class=8)
+    test = make_image_dataset(tmp_path / "test_data", classes=("red", "green", "blue", "yellow"), per_class=5, seed=99)
+
+    model = _fast_model(tmp_path)
+    model.fit(str(data))
+    assert model.state == "fitted"
+    assert model.validation_accuracy_ is not None
+    assert model.validation_accuracy_ >= 0.75
+
+    result = model.evaluate(str(test))
+    assert result.accuracy >= 0.8
+    assert result.macro_f1 >= 0.8
+    assert result.weighted_f1 >= 0.8
+    assert result.balanced_accuracy >= 0.8
+    assert result.confusion_matrix.shape == (4, 4)
+    assert result.n_samples == 20
+    assert set(result.class_names) == {"blue", "green", "red", "yellow"}
+
+    # Evaluation must not change state (test-set immutability, §69)
+    assert model.state == "fitted"
+
+
+def test_predict_single_and_batch(tmp_path):
+    data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
+    model = _fast_model(tmp_path).fit(str(data))
+
+    img_path = data / "red" / "red_00.png"
+    pred = model.predict(str(img_path))
+    assert pred.label == "red"
+    assert 0.0 < pred.confidence <= 1.0
+
+    batch = model.predict_batch(str(data))
+    assert len(batch.paths) == 24
+    assert len(batch.labels) == 24
+    assert len(batch.confidences) == 24
+    # All red images must be classified red (match on the class folder, not
+    # the path substring -- temp dir names can contain "red", e.g. "predict").
+    red_labels = [l for p, l in zip(batch.paths, batch.labels) if Path(p).parent.name == "red"]
+    assert red_labels == ["red"] * len(red_labels)
+
+
+def test_predict_accepts_pil_image(tmp_path):
+    data = make_image_dataset(tmp_path / "data", classes=("red", "green"), per_class=8)
+    model = _fast_model(tmp_path).fit(str(data))
+    img = Image.open(data / "green" / "green_03.png")
+    assert model.predict(img).label == "green"
+
+
+def test_predict_batch_csv_json_output(tmp_path):
+    data = make_image_dataset(tmp_path / "data", classes=("red", "green"), per_class=6)
+    model = _fast_model(tmp_path).fit(str(data))
+    csv_path = tmp_path / "preds.csv"
+    json_path = tmp_path / "preds.json"
+    model.predict_batch(str(data), out_path=str(csv_path))
+    model.predict_batch(str(data), out_path=str(json_path))
+    assert csv_path.is_file()
+    assert json_path.is_file()
+    with pytest.raises(ConfigurationError):
+        model.predict_batch(str(data), out_path=str(tmp_path / "preds.txt"))
+
+
+def test_explicit_split_fit(tmp_path):
+    from conftest import make_split_dataset
+
+    root = make_split_dataset(tmp_path / "explicit", classes=("red", "green", "blue"), per_class=8)
+    model = _fast_model(tmp_path).fit(str(root))
+    assert model.metadata_["layout"] == "explicit"
+    result = model.evaluate(str(root / "test"))
+    assert result.accuracy >= 0.8
+
+
+def test_save_load_roundtrip_predictions_match(tmp_path):
+    data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
+    model = _fast_model(tmp_path).fit(str(data))
+    saved = model.save(str(tmp_path / "model.vyntri"))
+    assert model.state == "saved"
+
+    loaded = Vyntri.load(saved)
+    assert loaded.state == "loaded"
+    assert loaded.config == model.config
+    assert np.array_equal(loaded.classes_, model.classes_)
+    assert loaded.validation_accuracy_ == model.validation_accuracy_
+
+    img = str(data / "blue" / "blue_05.png")
+    p1 = model.predict(img)
+    p2 = loaded.predict(img)
+    assert p1.label == p2.label
+    assert abs(p1.confidence - p2.confidence) < 1e-6
+
+
+def test_load_rejects_non_model_file(tmp_path):
+    f = tmp_path / "junk.vyntri"
+    f.write_text("not a model")
+    with pytest.raises(SerializationError):
+        Vyntri.load(str(f))
+
+
+def test_analyze(tmp_path):
+    data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=6)
+    model = Vyntri()
+    result = model.analyze(str(data))
+    assert result.n_classes == 3
+    assert result.n_images == 18
+    assert result.class_distribution == {"blue": 6, "green": 6, "red": 6}
+    assert result.min_class_size == 6
+    assert result.max_class_size == 6
+    assert result.layout == "folder_per_class"
+    assert "train" in result.split and "val" in result.split
+
+
+def test_summary_after_fit(tmp_path):
+    data = make_image_dataset(tmp_path / "data", classes=("red", "green"), per_class=6)
+    model = _fast_model(tmp_path).fit(str(data))
+    summary = model.summary()
+    assert "Validation accuracy" in summary
+    assert "State: fitted" in summary
+
+
+def test_cache_hit_on_second_fit(tmp_path):
+    data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
+    model = _fast_model(tmp_path)
+    model.fit(str(data))
+    assert model.metadata_["feature_cache"] == "miss"
+    model2 = _fast_model(tmp_path)
+    model2.fit(str(data))
+    assert model2.metadata_["feature_cache"] == "hit"
+
+
+def test_cache_invalidation_on_dataset_change(tmp_path):
+    data = make_image_dataset(tmp_path / "data", classes=("red", "green"), per_class=6)
+    model = _fast_model(tmp_path)
+    model.fit(str(data))
+    assert model.metadata_["feature_cache"] == "miss"
+    # Add an image -> identity digest changes -> cache must miss
+    Image.new("RGB", (32, 32), (9, 9, 9)).save(data / "red" / "new_extra.png")
+    model2 = _fast_model(tmp_path)
+    model2.fit(str(data))
+    assert model2.metadata_["feature_cache"] == "miss"
+
+
+def test_clear_cache(tmp_path):
+    data = make_image_dataset(tmp_path / "data", classes=("red", "green"), per_class=6)
+    model = _fast_model(tmp_path).fit(str(data))
+    removed = model.clear_cache()
+    assert removed >= 1
+    model2 = _fast_model(tmp_path).fit(str(data))
+    assert model2.metadata_["feature_cache"] == "miss"
+
+
+def test_evaluate_unknown_class_raises(tmp_path):
+    data = make_image_dataset(tmp_path / "data", classes=("red", "green"), per_class=6)
+    test = make_image_dataset(tmp_path / "test", classes=("red", "green", "blue"), per_class=4, seed=5)
+    model = _fast_model(tmp_path).fit(str(data))
+    with pytest.raises(EvaluationError):
+        model.evaluate(str(test))
+
+
+def test_predict_missing_file_raises(tmp_path):
+    data = make_image_dataset(tmp_path / "data", classes=("red", "green"), per_class=6)
+    model = _fast_model(tmp_path).fit(str(data))
+    with pytest.raises(DatasetError):
+        model.predict(str(tmp_path / "missing.jpg"))
+
+
+def test_whitening_none_pipeline(tmp_path):
+    data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
+    model = Vyntri(whitening="none", shrinkage="none", seed=0)
+    model.fit(str(data))
+    assert model.projection_ is None
+    assert model.validation_accuracy_ >= 0.75
+    result = model.evaluate(str(data))
+    assert result.accuracy >= 0.8
+
+
+def test_refit_with_new_config(tmp_path):
+    data = make_image_dataset(tmp_path / "data", classes=("red", "green"), per_class=6)
+    model = _fast_model(tmp_path).fit(str(data))
+    model.config = model.config.copy(regularization=1e-2)
+    model.fit(str(data))  # explicit refit applies the new config
+    assert model.classifier_.lambda_reg == 1e-2
+
+
+def test_update_and_fine_tune_are_explicitly_unavailable(tmp_path):
+    model = Vyntri()
+    with pytest.raises(NotImplementedError):
+        model.update("./x")
+    with pytest.raises(NotImplementedError):
+        model.fine_tune()

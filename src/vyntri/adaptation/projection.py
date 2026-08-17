@@ -1,0 +1,232 @@
+"""FK (Fukunaga–Koontz) / discriminative-whitening projection.
+
+This is a research-derived component (not a Vyntri invention). The recipe
+(Master spec §6):
+
+1. Center features (training mean).
+2. Estimate the within-class scatter ``S_W`` (memory-lean:
+   ``X^T X - sum_c n_c mu_c mu_c^T``), optionally shrunk.
+3. Eigendecompose ``S_W = V Lambda V^T`` in float64.
+4. Apply a *regularized inverse square root* via eigenvalue flooring
+   ``S_W^{-1/2} = V diag(max(Lambda, floor))^{-1/2} V^T`` -- never an
+   explicit inverse; ill-conditioning is handled by flooring.
+5. Whiten the class means with ``S_W^{-1/2}``.
+6. Eigendecompose the whitened between-class matrix.
+7. Keep the top-``k`` discriminative directions
+   (``k = min(projection_dim, C-1, d)``).
+8. Projection ``W = S_W^{-1/2} U_k``; ``transform(X) = (X - mean) W``.
+
+Numerical notes
+---------------
+- Scatter matrices are accumulated in float64; the eigendecompositions run in
+  float64 (public-library hardening; the V3 research verified the float32
+  path, float64 is strictly safer). ``W`` and ``mean_`` are stored in the
+  training input dtype so the pipeline stays float32 where the research
+  validated it (float32 is a *storage* choice).
+- The eigenvalue floor is always at least ``eps * lambda_max`` so no
+  eigenvalue can produce an infinite inverse square root.
+- Diagnostics: ``spectrum_`` (discriminative eigenvalues, descending),
+  ``within_spectrum_`` (pre-floor S_W eigenvalues), ``effective_rank_``.
+"""
+
+from __future__ import annotations
+
+from typing import Optional, Union
+
+import numpy as np
+
+from ..exceptions import NumericalError, ProjectionError
+from .shrinkage import shrink_within_class
+
+
+class FKProjection:
+    """Closed-form discriminative whitening projection.
+
+    Parameters
+    ----------
+    projection_dim:
+        Maximum discriminative directions to keep. Effective rank is
+        ``min(projection_dim, n_classes - 1, n_features)``.
+    floor_ratio:
+        Relative eigenvalue floor ``floor = floor_ratio * lambda_max`` when
+        ``eigenvalue_floor`` is not given.
+    eigenvalue_floor:
+        Absolute eigenvalue floor; overrides ``floor_ratio``. The effective
+        floor is always at least ``eps * lambda_max``.
+    shrinkage:
+        ``"diagonal"`` (default) or ``"none"``, applied to ``S_W``.
+    shrinkage_alpha:
+        Shrinkage intensity in [0, 1] (default 0.5).
+    """
+
+    def __init__(
+        self,
+        projection_dim: int = 128,
+        floor_ratio: float = 1e-4,
+        eigenvalue_floor: Optional[float] = None,
+        shrinkage: str = "diagonal",
+        shrinkage_alpha: Optional[float] = None,
+    ) -> None:
+        self.projection_dim = int(projection_dim)
+        self.floor_ratio = float(floor_ratio)
+        self.eigenvalue_floor = eigenvalue_floor
+        self.shrinkage = shrinkage
+        self.shrinkage_alpha = shrinkage_alpha
+
+        self.W: Optional[np.ndarray] = None
+        self.mean_: Optional[np.ndarray] = None
+        self.spectrum_: Optional[np.ndarray] = None
+        self.within_spectrum_: Optional[np.ndarray] = None
+        self.shrinkage_alpha_: float = 0.0
+        self.classes_: Optional[np.ndarray] = None
+        self.effective_rank_: Optional[int] = None
+
+    # ------------------------------------------------------------------
+    def fit(self, features: np.ndarray, labels: np.ndarray) -> "FKProjection":
+        features = np.asarray(features)
+        dtype = features.dtype
+        unique = np.unique(labels)
+        if len(unique) < 2:
+            raise ProjectionError(
+                f"Need at least 2 classes to fit a projection, got {len(unique)}."
+            )
+        self.classes_ = unique
+
+        n, d = features.shape
+        if n < 2 or d < 1:
+            raise ProjectionError(f"Need at least 2 samples and 1 feature, got n={n}, d={d}.")
+
+        # --- Scatter matrices in float64 (stability hardening) -----------
+        X64 = features.astype(np.float64)
+        mean_global = X64.mean(axis=0)
+        self.mean_ = mean_global.astype(dtype)
+
+        S_W = X64.T @ X64
+        S_B = np.zeros((d, d), dtype=np.float64)
+        for c in unique:
+            mask = labels == c
+            X_c = X64[mask]
+            n_c = X_c.shape[0]
+            if n_c == 0:
+                continue
+            mean_c = X_c.mean(axis=0)
+            S_W = S_W - n_c * np.outer(mean_c, mean_c)
+            diff = (mean_c - mean_global).reshape(-1, 1)
+            S_B = S_B + n_c * (diff @ diff.T)
+
+        # --- Optional covariance shrinkage -------------------------------
+        if self.shrinkage and self.shrinkage != "none":
+            res = shrink_within_class(features, labels, method=self.shrinkage, alpha=self.shrinkage_alpha)
+            self.shrinkage_alpha_ = float(res.alpha)
+            S_W = res.covariance
+        else:
+            self.shrinkage_alpha_ = 0.0
+
+        # --- Eigendecompose S_W and floor --------------------------------
+        try:
+            eigvals, eigvecs = np.linalg.eigh(S_W)
+        except np.linalg.LinAlgError as exc:
+            raise NumericalError(f"Eigendecomposition of within-class scatter failed: {exc}") from exc
+        self.within_spectrum_ = eigvals.copy()
+
+        lam_max = float(np.max(eigvals)) if eigvals.size else 1.0
+        if not np.isfinite(lam_max):
+            raise NumericalError("Within-class scatter produced non-finite eigenvalues.")
+        if self.eigenvalue_floor is not None:
+            floor = float(self.eigenvalue_floor)
+        else:
+            floor = self.floor_ratio * lam_max
+        eps = np.finfo(np.float64).eps
+        floor = max(floor, eps * lam_max)
+
+        floored = np.maximum(eigvals, floor)
+        inv_sqrt = (eigvecs * (floored ** -0.5)) @ eigvecs.T
+
+        # --- Whiten class means; eigen the between-class matrix -----------
+        S_B_w = np.zeros((d, d), dtype=np.float64)
+        for c in unique:
+            mask = labels == c
+            n_c = int(mask.sum())
+            if n_c == 0:
+                continue
+            mean_c = X64[mask].mean(axis=0)
+            mu_tilde = inv_sqrt @ (mean_c - mean_global)
+            S_B_w = S_B_w + n_c * np.outer(mu_tilde, mu_tilde)
+
+        disc_vals, disc_vecs = np.linalg.eigh(S_B_w)
+        disc_vals = disc_vals[::-1]
+        disc_vecs = disc_vecs[:, ::-1]
+        self.spectrum_ = np.maximum(disc_vals, 0.0)
+
+        # --- Keep top-k discriminative directions -------------------------
+        k = min(self.projection_dim, len(unique) - 1, d)
+        k = max(k, 1)
+        U = disc_vecs[:, :k]
+        W64 = inv_sqrt @ U
+        self.W = W64.astype(dtype)
+        self.effective_rank_ = int(k)
+        return self
+
+    def transform(self, features: np.ndarray) -> np.ndarray:
+        if self.W is None or self.mean_ is None:
+            raise ProjectionError("Projection not fitted yet. Call fit() first.")
+        features = np.asarray(features)
+        return (features - self.mean_) @ self.W
+
+    def fit_transform(self, features: np.ndarray, labels: np.ndarray) -> np.ndarray:
+        return self.fit(features, labels).transform(features)
+
+    # ------------------------------------------------------------------
+    def state_dict(self) -> dict:
+        return {
+            "name": "fk",
+            "projection_dim": self.projection_dim,
+            "floor_ratio": self.floor_ratio,
+            "eigenvalue_floor": self.eigenvalue_floor,
+            "shrinkage": self.shrinkage,
+            "shrinkage_alpha": self.shrinkage_alpha,
+            "shrinkage_alpha_": self.shrinkage_alpha_,
+            "W": self.W,
+            "mean_": self.mean_,
+            "spectrum_": self.spectrum_,
+            "within_spectrum_": self.within_spectrum_,
+            "classes_": None if self.classes_ is None else list(self.classes_),
+            "effective_rank_": self.effective_rank_,
+        }
+
+    def load_state_dict(self, state: dict) -> "FKProjection":
+        self.projection_dim = int(state["projection_dim"])
+        self.floor_ratio = float(state["floor_ratio"])
+        self.eigenvalue_floor = state.get("eigenvalue_floor")
+        self.shrinkage = state.get("shrinkage", "diagonal")
+        self.shrinkage_alpha = state.get("shrinkage_alpha")
+        self.shrinkage_alpha_ = float(state.get("shrinkage_alpha_", 0.0))
+        self.W = state["W"]
+        self.mean_ = state["mean_"]
+        self.spectrum_ = state["spectrum_"]
+        self.within_spectrum_ = state["within_spectrum_"]
+        self.classes_ = np.asarray(state["classes_"]) if state.get("classes_") is not None else None
+        self.effective_rank_ = state.get("effective_rank_")
+        return self
+
+
+def make_projection(
+    whitening: str,
+    projection_dim: int,
+    floor_ratio: float,
+    eigenvalue_floor: Optional[float],
+    shrinkage: str,
+    shrinkage_alpha: Optional[float],
+) -> Union[FKProjection, None]:
+    """Build a projection for a whitening name. ``None`` = no projection."""
+    if whitening == "fk":
+        return FKProjection(
+            projection_dim=projection_dim,
+            floor_ratio=floor_ratio,
+            eigenvalue_floor=eigenvalue_floor,
+            shrinkage=shrinkage,
+            shrinkage_alpha=shrinkage_alpha,
+        )
+    if whitening == "none":
+        return None
+    raise ProjectionError(f"Unknown whitening {whitening!r}.")  # pragma: no cover

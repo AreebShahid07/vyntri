@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vyntri"
+version = "0.1.0"
+description = "Rapid analytic adaptation of pretrained vision representations, CPU-first."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Vyntri Contributors" }]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
+requires-python = ">=3.9"
+dependencies = [
+    "numpy>=1.24.0",
+    "torch>=2.0.0",
+    "torchvision>=0.15.0",
+    "pillow>=10.0.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0.0"]
+
+[project.urls]
+"Homepage" = "https://github.com/AreebShahid07/vyntri"
+"Research" = "https://github.com/AreebShahid07/vyntri-research"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["vyntri*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
