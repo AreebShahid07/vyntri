@@ -3,7 +3,7 @@
 **Rapid analytic adaptation of pretrained vision representations, CPU-first.**
 
 Vyntri adapts pretrained image backbones to your classification task in
-seconds — without gradient training loops. It extracts frozen features,
+seconds  without gradient training loops. It extracts frozen features,
 applies FK discriminative whitening with diagonal covariance shrinkage, and
 solves an analytic ridge classifier in closed form.
 
