@@ -11,10 +11,10 @@ Simple by default, configurable by design: every meaningful stage
 (backbone, whitening, shrinkage, regularization, projection dimension) is a
 validated constructor parameter (see :class:`~vyntri.config.Config`).
 
-State machine (Master spec §70): ``new`` -> ``fitted`` -> ``saved`` /
-``loaded``. ``evaluate()`` never changes model state; ``fit()`` is the only
-operation that builds state (calling it again refits with the current
-configuration -- the previous fitted state is explicitly invalidated).
+State machine (Master spec §70): ``new`` -> ``fitted`` -> ``updated`` /
+``fine_tuned`` -> ``saved`` / ``loaded``. ``evaluate()`` never changes model
+state; ``fit()`` rebuilds state (calling it again refits with the current
+configuration and discards any previous fitted or fine-tuned state).
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from typing import Dict, List, Optional, Union
 import numpy as np
 import torch
 from PIL import Image
+from torch.utils.data import DataLoader, Subset
 
 from .adaptation import AnalyticRidge, make_projection
 from .backbones import backbone_identity, backbone_info, get_backbone, get_transform
@@ -35,23 +36,26 @@ from .exceptions import (
     ConfigurationError,
     DatasetError,
     EvaluationError,
+    FineTuneError,
     SerializationError,
 )
 from .data.dataset import IMAGE_EXTENSIONS as _IMAGE_EXTENSIONS
 from .continual import SufficientStatistics
 from .features import FeatureCache, FeatureExtractor, FeatureMatrix, cache_key
 from .evaluation import evaluate_classification
+from .finetuning import FineTunedModel, build_finetuned_model, train_finetuned
 from .results import (
     AnalysisResult,
     BatchPredictionResult,
     EvaluationResult,
+    FineTuneResult,
     PredictionResult,
     UpdateResult,
 )
 from .serialization import load_model as _load_artifact
 from .serialization import save_model as _save_artifact
 
-_FITTED_STATES = ("fitted", "updated", "saved", "loaded")
+_FITTED_STATES = ("fitted", "updated", "fine_tuned", "saved", "loaded")
 
 
 def _require_fitted(model: "Vyntri") -> None:
@@ -83,6 +87,7 @@ class Vyntri:
         self.backbone_name_: Optional[str] = None
         self.projection_ = None  # FKProjection or None (whitening="none")
         self.classifier_: Optional[AnalyticRidge] = None
+        self.finetuned_model_: Optional[FineTunedModel] = None
         self.validation_accuracy_: Optional[float] = None
         # Continual state (v0.2): sufficient statistics + per-class train counts
         self._stats: Optional[SufficientStatistics] = None
@@ -185,6 +190,8 @@ class Vyntri:
         backbone, feature_dim = get_backbone(cfg.backbone)
         self.backbone_ = backbone
         self.feature_dim_ = int(feature_dim)
+        # A fresh analytic fit discards any previous fine-tuned state.
+        self.finetuned_model_ = None
         backbone_id = backbone_identity(cfg.backbone)
 
         # --- Feature extraction (cached) ---------------------------------
@@ -306,23 +313,29 @@ class Vyntri:
                 "Final test sets must match the fitted classes."
             )
 
-        extractor = FeatureExtractor(
-            self.backbone_,
-            device=cfg.device,
-            input_size=cfg.input_size,
-            batch_size=cfg.batch_size,
-            num_workers=cfg.num_workers,
-            backbone_id=self.metadata_.get("backbone_id", ""),
-        )
-        cache = FeatureCache(cfg.cache_dir)
-        matrix, _ = self._extract(extractor, cache, test_ds, cfg)
-
-        features = self._project(matrix.features)
-        pred = self.classifier_.predict(features)
-        proba = self.classifier_.predict_proba(features)
+        if self.finetuned_model_ is not None:
+            # Gradient fine-tuning path: images run end-to-end through the
+            # fine-tuned backbone + head (no analytic projection).
+            pred, proba = self._finetuned_score(test_ds, cfg)
+            true = test_ds.labels
+        else:
+            extractor = FeatureExtractor(
+                self.backbone_,
+                device=cfg.device,
+                input_size=cfg.input_size,
+                batch_size=cfg.batch_size,
+                num_workers=cfg.num_workers,
+                backbone_id=self.metadata_.get("backbone_id", ""),
+            )
+            cache = FeatureCache(cfg.cache_dir)
+            matrix, _ = self._extract(extractor, cache, test_ds, cfg)
+            true = matrix.labels
+            features = self._project(matrix.features)
+            pred = self.classifier_.predict(features)
+            proba = self.classifier_.predict_proba(features)
         confidences = proba.max(axis=1)
 
-        metrics = evaluate_classification(matrix.labels, pred, list(self.classes_))
+        metrics = evaluate_classification(true, pred, list(self.classes_))
         elapsed = time.perf_counter() - t0
         result = EvaluationResult(
             accuracy=metrics["accuracy"],
@@ -356,8 +369,7 @@ class Vyntri:
             path = "<PIL image>"
             img = image.convert("RGB")
 
-        features = self._extract_single(img)
-        label, confidence = self._predict_features(features)
+        label, confidence = self._predict_image(img)
         return PredictionResult(
             path=path,
             label=str(label),
@@ -395,7 +407,7 @@ class Vyntri:
         labels: List[str] = []
         confidences: List[float] = []
         for p in paths:
-            label, confidence = self._predict_features(self._extract_single(Image.open(p).convert("RGB")))
+            label, confidence = self._predict_image(Image.open(p).convert("RGB"))
             labels.append(str(label))
             confidences.append(float(confidence))
 
@@ -431,16 +443,23 @@ class Vyntri:
         if self.state in _FITTED_STATES:
             lines.append(f"Classes: {len(self.classes_)} ({', '.join(map(str, self.classes_))})")
             lines.append(f"Feature dimension: {self.feature_dim_}")
-            lines.append(f"Projection dimension: {self._effective_projection_dim()}")
-            if self.validation_accuracy_ is not None:
-                lines.append(f"Validation accuracy: {self.validation_accuracy_:.1%}")
-            else:
-                lines.append("Validation accuracy: n/a (model updated since fit)")
-            if self.sample_counts_:
+            if self.finetuned_model_ is not None:
+                ft = self.metadata_.get("finetune", {})
                 lines.append(
-                    "Training samples: "
-                    + ", ".join(f"{k}={v}" for k, v in sorted(self.sample_counts_.items()))
+                    f"Fine-tuning: scope={ft.get('scope')}, "
+                    f"best validation accuracy={ft.get('best_val_acc')}"
                 )
+            else:
+                lines.append(f"Projection dimension: {self._effective_projection_dim()}")
+                if self.validation_accuracy_ is not None:
+                    lines.append(f"Validation accuracy: {self.validation_accuracy_:.1%}")
+                else:
+                    lines.append("Validation accuracy: n/a (model updated since fit)")
+                if self.sample_counts_:
+                    lines.append(
+                        "Training samples: "
+                        + ", ".join(f"{k}={v}" for k, v in sorted(self.sample_counts_.items()))
+                    )
             timings = self.metadata_.get("timings", {})
             if timings:
                 lines.append(
@@ -458,7 +477,7 @@ class Vyntri:
             "feature_dim_": self.feature_dim_,
             "backbone_name_": self.backbone_name_,
             "projection": None if self.projection_ is None else self.projection_.state_dict(),
-            "classifier": self.classifier_.state_dict(),
+            "classifier": None if self.classifier_ is None else self.classifier_.state_dict(),
             "validation_accuracy_": self.validation_accuracy_,
             "metadata": self.metadata_,
             "sample_counts_": self.sample_counts_ or {},
@@ -466,6 +485,16 @@ class Vyntri:
                 None if self._stats is None else self._stats.to_dict()
             ),
         }
+        if self.finetuned_model_ is not None:
+            # Fine-tuned weights (backbone + head) round-trip as numpy arrays
+            # through the same no-pickle artifact format.
+            state["finetuned"] = {
+                "scope": self.metadata_.get("finetune", {}).get("scope", "last_layer"),
+                "state_dict": {
+                    k: v.detach().cpu().numpy()
+                    for k, v in self.finetuned_model_.state_dict().items()
+                },
+            }
         _save_artifact(state, path)
         self._state = "saved"
         return path
@@ -504,12 +533,28 @@ class Vyntri:
         else:
             model.projection_ = None
 
-        model.classifier_ = AnalyticRidge().load_state_dict(artifact["classifier"])
+        classifier_state = artifact.get("classifier")
+        model.classifier_ = (
+            AnalyticRidge().load_state_dict(classifier_state)
+            if classifier_state is not None
+            else None
+        )
         model.validation_accuracy_ = artifact.get("validation_accuracy_")
         model.metadata_ = dict(artifact.get("metadata", {}))
         stats = artifact.get("sufficient_statistics")
         model._stats = SufficientStatistics.from_dict(stats) if stats is not None else None
         model.sample_counts_ = artifact.get("sample_counts_")
+
+        finetuned = artifact.get("finetuned")
+        if finetuned is not None:
+            head = torch.nn.Linear(model.feature_dim_, len(model.classes_))
+            model.finetuned_model_ = FineTunedModel(model.backbone_, head)
+            state_dict = {
+                k: torch.from_numpy(v) for k, v in finetuned["state_dict"].items()
+            }
+            model.finetuned_model_.load_state_dict(state_dict)
+            if "finetune" not in model.metadata_:
+                model.metadata_["finetune"] = {"scope": finetuned.get("scope", "last_layer")}
         return model
 
     def clear_cache(self) -> int:
@@ -532,6 +577,13 @@ class Vyntri:
         model on held-out data use :meth:`evaluate`.
         """
         _require_fitted(self)
+        if self.finetuned_model_ is not None:
+            raise FineTuneError(
+                "model.update() requires the analytic model, but this model was "
+                "gradient fine-tuned (model.fine_tune). The sufficient statistics "
+                "describe the original frozen features. Re-fit (model.fit) to "
+                "restore the analytic path before continuing analytic updates."
+            )
         if self._stats is None:
             raise ConfigurationError(
                 "This model has no sufficient statistics and cannot be updated. "
@@ -647,11 +699,163 @@ class Vyntri:
             timings=update_record["timings"],
         )
 
-    def fine_tune(self, *args, **kwargs):
-        """Gradient fine-tuning arrives in v0.5 (Master spec §52)."""
-        raise NotImplementedError(
-            "Vyntri 0.1 does not include gradient fine-tuning (model.fine_tune). "
-            "It is planned for v0.5."
+    def fine_tune(
+        self,
+        dataset: str,
+        *,
+        scope: str = "last_layer",
+        epochs: int = 3,
+        lr: float = 1e-3,
+        weight_decay: float = 1e-4,
+        batch_size: Optional[int] = None,
+        seed: Optional[int] = None,
+        progress: bool = True,
+    ) -> FineTuneResult:
+        """Gradient fine-tuning (v0.5, Master spec §28, §52).
+
+        Trains a linear head (and optionally part or all of the backbone) on
+        the fitted classes, validating on a held-out split every epoch and
+        restoring the best-on-validation checkpoint. This is a separate path
+        from the analytic adaptation: once applied, the analytic projection /
+        classifier state is replaced by the fine-tuned model, and analytic
+        :meth:`update` is no longer available until :meth:`fit` is called
+        again (which also restores the pretrained backbone weights).
+
+        Scopes (architecture-aware, V3 Stage 9 grouping):
+
+        - ``last_layer`` -- new linear head only, backbone frozen.
+        - ``last_block`` -- head + the backbone's last feature block
+          (ResNet ``layer4`` / MobileNet's final block).
+        - ``full`` -- head + the entire backbone.
+
+        Defaults follow the V3 Stage 9 protocol (Adam, lr=1e-3, wd=1e-4,
+        3 epochs, batch 32). The final test set is never used here.
+        """
+        from .finetuning.scope import VALID_SCOPES
+
+        _require_fitted(self)
+        if scope not in VALID_SCOPES:
+            raise FineTuneError(
+                f"Invalid fine-tuning scope {scope!r}. Valid scopes: {VALID_SCOPES}."
+            )
+        if epochs < 1:
+            raise FineTuneError(f"epochs must be >= 1, got {epochs}.")
+        if lr <= 0.0 or weight_decay < 0.0:
+            raise FineTuneError(f"lr must be > 0 and weight_decay >= 0, got lr={lr}, weight_decay={weight_decay}.")
+
+        t_total = time.perf_counter()
+        cfg = self._fitted_config()
+
+        # --- Resolve train/validation splits (never the test set) --------
+        layout = detect_layout(dataset)
+        if layout.kind == "explicit":
+            train_ds, val_ds = layout.train, layout.val
+            full = layout.train
+            if val_ds is None:
+                raise DatasetError(
+                    f"Explicit split in {dataset} has no val/ folder. Provide val/ or use "
+                    "a single folder-per-class layout and let Vyntri split it."
+                )
+        else:
+            full = layout.train
+            train_idx, val_idx = stratified_split(
+                full.sample_ids,
+                full.labels,
+                fractions=(1.0 - cfg.val_fraction, cfg.val_fraction),
+                seed=cfg.seed,
+            )
+            train_ds = Subset(full, train_idx)
+            val_ds = Subset(full, val_idx)
+
+        unknown = sorted(set(full.class_names) - set(self.classes_.tolist()))
+        if unknown:
+            raise FineTuneError(
+                f"Fine-tuning data contains classes the model does not know: {unknown}. "
+                "Fine-tuning reuses the fitted class mapping; add new classes via "
+                "model.update() (analytic) or re-fit first."
+            )
+        if full.transform is None:
+            full.transform = get_transform(cfg.input_size)
+
+        # --- Build the fine-tuned model and run the gradient loop --------
+        class_pos = {str(c): i for i, c in enumerate(self.classes_)}
+        def _class_index(names):
+            return np.asarray([class_pos[str(c)] for c in names], dtype=np.int64)
+
+        finetuned, _unfrozen, n_trainable = build_finetuned_model(
+            self.backbone_, self.feature_dim_, len(self.classes_), scope
+        )
+        bsz = batch_size if batch_size is not None else cfg.batch_size
+        train_loader = DataLoader(
+            train_ds, batch_size=bsz, shuffle=True, num_workers=0, drop_last=False
+        )
+        val_loader = DataLoader(
+            val_ds, batch_size=bsz, shuffle=False, num_workers=0
+        )
+        out = train_finetuned(
+            finetuned,
+            train_loader,
+            val_loader,
+            _class_index,
+            lr=lr,
+            weight_decay=weight_decay,
+            epochs=epochs,
+            device=self._device(cfg.device),
+            seed=seed if seed is not None else cfg.seed,
+            progress=progress,
+        )
+
+        # --- Switch the model to the fine-tuned path ----------------------
+        self.finetuned_model_ = finetuned
+        self.projection_ = None
+        self.classifier_ = None
+        self._stats = None
+        self.sample_counts_ = None
+        self.validation_accuracy_ = None
+
+        total_s = time.perf_counter() - t_total
+        record = {
+            "scope": scope,
+            "epochs": epochs,
+            "optimizer": "Adam",
+            "lr": lr,
+            "weight_decay": weight_decay,
+            "n_steps": out["n_steps"],
+            "n_trainable": n_trainable,
+            "n_train": int(len(train_ds)),
+            "n_val": int(len(val_ds)),
+            "best_val_acc": float(out["best_val_acc"]),
+            "timings": {
+                "training_s": out["training_s"],
+                "validation_s": out["validation_s"],
+                "total_s": round(total_s, 4),
+            },
+        }
+        self.metadata_["finetune"] = record
+        self.history_["fine_tune"] = dict(record)
+        self._state = "fine_tuned"
+
+        if progress:
+            print("Vyntri fine-tune")
+            print(f"Scope: {scope}")
+            print(f"Epochs: {epochs} | Steps: {record['n_steps']} | Trainable params: {n_trainable:,}")
+            print(f"Optimizer: Adam (lr={lr}, weight_decay={weight_decay})")
+            print(f"Best validation accuracy: {record['best_val_acc']:.1%}")
+            print(f"Total time: {total_s:.1f} s")
+
+        return FineTuneResult(
+            scope=scope,
+            epochs=epochs,
+            gradient_steps=record["n_steps"],
+            trainable_parameters=n_trainable,
+            optimizer="Adam",
+            learning_rate=lr,
+            weight_decay=weight_decay,
+            best_validation_accuracy=record["best_val_acc"],
+            history=out["history"],
+            timings=record["timings"],
+            n_train=record["n_train"],
+            n_val=record["n_val"],
         )
 
     # ------------------------------------------------------------------
@@ -696,6 +900,47 @@ class Vyntri:
         if self.projection_ is not None:
             return self.projection_.transform(features)
         return np.asarray(features)
+
+    def _predict_image(self, img: Image.Image):
+        """Predict one PIL image, routing through the fine-tuned model when
+        present and the analytic path otherwise."""
+        if self.finetuned_model_ is not None:
+            cfg = self._fitted_config()
+            transform = get_transform(cfg.input_size)
+            tensor = transform(img).unsqueeze(0).to(self._device(cfg.device))
+            self.finetuned_model_.eval()
+            with torch.no_grad():
+                logits = self.finetuned_model_(tensor)
+            proba = torch.softmax(logits, dim=1).cpu().numpy()[0]
+            idx = int(np.argmax(proba))
+            return self.classes_[idx], float(proba[idx])
+        return self._predict_features(self._extract_single(img))
+
+    def _finetuned_score(self, dataset: FolderDataset, cfg: Config):
+        """Batch logits for ``dataset`` through the fine-tuned model.
+
+        Returns ``(pred_labels, proba)`` aligned with ``dataset.labels``.
+        Observational only: no gradient, no state change."""
+        if dataset.transform is None:
+            dataset.transform = get_transform(cfg.input_size)
+        loader = DataLoader(
+            dataset,
+            batch_size=cfg.batch_size,
+            shuffle=False,
+            num_workers=cfg.num_workers,
+            drop_last=False,
+        )
+        device = self._device(cfg.device)
+        self.finetuned_model_.eval()
+        preds: List[np.ndarray] = []
+        probas: List[np.ndarray] = []
+        with torch.no_grad():
+            for images, _class_names, _sample_ids in loader:
+                logits = self.finetuned_model_(images.to(device))
+                proba = torch.softmax(logits, dim=1).cpu().numpy()
+                preds.append(self.classes_[proba.argmax(axis=1)])
+                probas.append(proba)
+        return np.concatenate(preds), np.concatenate(probas, axis=0)
 
     def _extract_single(self, img: Image.Image) -> np.ndarray:
         cfg = self._fitted_config()

@@ -128,11 +128,12 @@ re-allocates boundaries as classes arrive. Memory note: the statistics are
 | Persistence | `.vyntri` zip (JSON + npy) — schema-versioned, no pickle on load |
 | Continual | `update()` via sufficient statistics; stable class registry; sequential == joint (measured) |
 | Config (v0.3) | validated advanced controls (whitening/shrinkage/alpha/regularization/projection_dim/dtype/seed/device/cache), `describe()`, JSON export/import, interaction notes, non-default `repr` |
+| Fine-tuning (v0.5) | optional `fine_tune()` — linear head / last block / full backbone, validation-based checkpoint selection, full training metadata; kept separate from the analytic path |
 | Reproducibility | `seed`, resolved config stored with the fitted model |
 
-**Not in v0.4 (roadmap):** gradient fine-tuning (`fine_tune`, v0.5),
-target/time scheduling (v0.6), automatic backbone selection (v0.7),
-advanced analytic methods (v0.8). Unavailable options raise a clear error.
+**Not in v0.4 (roadmap):** target/time scheduling (v0.6), automatic
+backbone selection (v0.7), advanced analytic methods (v0.8). Unavailable
+options raise a clear error.
 
 ## Backbones
 
@@ -148,6 +149,40 @@ replaced with an identity). Switch with `Vyntri(backbone="resnet18")` or
 `Vyntri(backbone="resnet50")`. The registry validates names at construction
 and embeds the exact pretrained weights in the feature-cache key, so
 switching backbones never reuses another backbone's cached features.
+
+## Fine-tuning (v0.5)
+
+Optional gradient fine-tuning, deliberately separate from the analytic
+path:
+
+```python
+model.fit("./dataset")
+result = model.fine_tune("./dataset", scope="last_layer", epochs=3)
+print(result.best_validation_accuracy)  # best-on-validation checkpoint
+model.evaluate("./test")                # now runs through the fine-tuned model
+```
+
+Scopes are architecture-aware (no module paths hardcoded):
+
+| Scope | Trains |
+|---|---|
+| `last_layer` | new linear head only, backbone frozen (linear probe) |
+| `last_block` | head + last feature block (ResNet `layer4` / MobileNet's final block) |
+| `full` | head + the entire backbone |
+
+Defaults follow the V3 Stage 9 protocol (Adam, lr=1e-3, weight_decay=1e-4,
+3 epochs, batch from config). Validation is used every epoch and the
+best-on-validation checkpoint is restored — the test set is never touched
+during fitting. Every run records epochs, gradient steps, trainable
+parameters, optimizer, learning rate, weight decay, and training /
+validation / total time. A fine-tuned model persists through
+`save()`/`load()` (weights stored as plain numpy in the no-pickle archive).
+
+**Honest trade-off:** fine-tuning replaces the analytic classifier, needs
+enough gradient steps to converge (more than 3 epochs on small datasets),
+and on reduced-sample data the analytic path is typically both faster and
+more accurate (V3 head-to-head). Analytic `update()` is unavailable after
+`fine_tune()` until you re-`fit()`.
 
 ## Configuration
 
@@ -216,6 +251,10 @@ zero-cost proxies) intentionally stay in the research repository.
 
 ## Release notes
 
+- **v0.5** — optional gradient fine-tuning (`fine_tune`): architecture-aware
+  scopes (linear head / last block / full backbone), Adam protocol from V3
+  Stage 9, validation-based checkpoint selection, full training metadata,
+  fine-tuned models save/load without pickle.
 - **v0.4** — three backbones (MobileNetV3-Small, ResNet18, ResNet50) behind
   one registry and preprocessing system; backbone names validated at
   construction; cache keys proven distinct per backbone.

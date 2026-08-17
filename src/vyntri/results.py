@@ -2,8 +2,7 @@
 
 Common fields are accessible directly: ``results.accuracy``,
 ``results.macro_f1``, ``results.timings``, ``results.confusion_matrix``.
-v0.1 defines the result types the v0.1 API produces; SelectionResult,
-UpdateResult and FineTuneResult arrive with their features.
+SelectionResult arrives with automatic backbone selection (v0.7).
 """
 
 from __future__ import annotations
@@ -105,6 +104,46 @@ class UpdateResult:
             "samples_per_class": self.samples_per_class,
             "in_sample_accuracy": self.in_sample_accuracy,
             "timings": self.timings,
+        }
+
+
+@dataclass
+class FineTuneResult:
+    """Output of ``model.fine_tune(...)`` (v0.5).
+
+    ``best_validation_accuracy`` is the accuracy of the best-on-validation
+    checkpoint -- the checkpoint restored into the model (Master spec §28:
+    validation is used for tuning and checkpoint selection; the final test
+    set is never used during fitting).
+    """
+
+    scope: str
+    epochs: int
+    gradient_steps: int
+    trainable_parameters: int
+    optimizer: str
+    learning_rate: float
+    weight_decay: float
+    best_validation_accuracy: Optional[float]
+    history: List[Dict] = field(default_factory=list)
+    timings: Dict[str, float] = field(default_factory=dict)
+    n_train: int = 0
+    n_val: int = 0
+
+    def to_dict(self) -> dict:
+        return {
+            "scope": self.scope,
+            "epochs": self.epochs,
+            "gradient_steps": self.gradient_steps,
+            "trainable_parameters": self.trainable_parameters,
+            "optimizer": self.optimizer,
+            "learning_rate": self.learning_rate,
+            "weight_decay": self.weight_decay,
+            "best_validation_accuracy": self.best_validation_accuracy,
+            "history": self.history,
+            "timings": self.timings,
+            "n_train": self.n_train,
+            "n_val": self.n_val,
         }
 
 

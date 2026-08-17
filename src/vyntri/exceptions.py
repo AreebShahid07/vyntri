@@ -54,7 +54,7 @@ class SerializationError(VyntriError):
 
 
 class FineTuneError(VyntriError):
-    """Gradient fine-tuning failed (not part of v0.1)."""
+    """Gradient fine-tuning failed or is impossible for the given state."""
 
 
 class ConfigurationError(VyntriError):
