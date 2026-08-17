@@ -1,0 +1,2 @@
+[flake8]
+exclude = .venv,venv,.git,.pytest_cache,build,dist,*.egg-info,.freebuff,.vyntri_cache
