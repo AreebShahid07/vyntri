@@ -49,8 +49,9 @@ pip install vyntri
 ```
 
 Requires Python ≥ 3.9. Dependencies: `numpy`, `torch`, `torchvision`,
-`pillow`. CPU works out of the box; `device="auto"` uses CUDA when available.
-The MobileNetV3-Small pretrained weights download on first use.
+`pillow`. Vyntri is designed for CPU-first use; CUDA can be selected when
+available, but GPU acceleration is not required. The pretrained backbone
+weights download on first use.
 
 ## Quick start
 
@@ -115,7 +116,7 @@ per-task accuracy can shift because the joint solution legitimately
 re-allocates boundaries as classes arrive. Memory note: the statistics are
 `O(d²)`, so they beat raw features when `n >> d` and are larger at `n < d`.
 
-## Features (v0.4)
+## Features
 
 | Area | What |
 |---|---|
@@ -131,9 +132,13 @@ re-allocates boundaries as classes arrive. Memory note: the statistics are
 | Fine-tuning (v0.5) | optional `fine_tune()` — linear head / last block / full backbone, validation-based checkpoint selection, full training metadata; kept separate from the analytic path |
 | Reproducibility | `seed`, resolved config stored with the fitted model |
 
-**Not in v0.4 (roadmap):** target/time scheduling (v0.6), automatic
-backbone selection (v0.7), advanced analytic methods (v0.8). Unavailable
-options raise a clear error.
+## Roadmap
+
+Future releases may add user-requested functionality, performance
+improvements, additional backbones, and additional training workflows.
+Research-only techniques and experimental algorithms remain in the separate
+`vyntri-research` repository unless they prove useful and appropriate for
+the public API.
 
 ## Backbones
 
