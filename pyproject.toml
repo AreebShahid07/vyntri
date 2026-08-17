@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,12 +8,31 @@ version = "0.1.0"
 description = "Rapid analytic adaptation of pretrained vision representations, CPU-first."
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Vyntri Contributors" }]
+keywords = [
+    "image-classification",
+    "analytic-learning",
+    "few-shot",
+    "continual-learning",
+    "pretrained-features",
+    "cpu",
+    "machine-learning",
+]
 classifiers = [
-    "Programming Language :: Python :: 3",
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Education",
+    "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Scientific/Engineering :: Image Recognition",
+    "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 requires-python = ">=3.9"
 dependencies = [
@@ -28,7 +47,9 @@ dev = ["pytest>=7.0.0"]
 
 [project.urls]
 "Homepage" = "https://github.com/AreebShahid07/vyntri"
+"Source Code" = "https://github.com/AreebShahid07/vyntri"
 "Research" = "https://github.com/AreebShahid07/vyntri-research"
+"Bug Tracker" = "https://github.com/AreebShahid07/vyntri/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
