@@ -3,7 +3,7 @@
 Every public parameter is validated here (Master spec §17). Defaults carry
 their provenance in docstrings and are documented in the README (§73):
 
-- ``backbone="mobilenet_v3_small"`` -- v0.1 ships one backbone: the
+- ``backbone="mobilenet_v3_small"`` -- v0.3 ships one backbone: the
   ordinary-laptop classroom use case (V3 environment: CPU-only).
 - ``whitening="fk"`` + ``shrinkage="diagonal"`` -- the configuration that won
   the V3 research matrix (fk+diag best in 14/20 dataset x backbone cells;
@@ -14,13 +14,23 @@ their provenance in docstrings and are documented in the README (§73):
 - ``val_fraction=0.2`` -- deterministic hash-based stratified split; V3 used
   60/20/20 including a research test fold, the public library uses 80/20 for
   fit-time train/validation.
+
+v0.3 additions (Master spec §17, §18, §50):
+- :meth:`describe` returns structured parameter documentation.
+- :meth:`to_json` / :meth:`from_json` for JSON round-trip.
+- :meth:`__repr__` shows non-default values for quick inspection.
+- :meth:`cache_relevant_keys` lists the subset of parameters that affect
+  the feature cache key.
+- Cross-field interaction notes via :meth:`interaction_notes`.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, fields
-from typing import Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
+from .backbones import available_backbones
 from .exceptions import ConfigurationError
 
 VALID_WHITENING = ("fk", "none")
@@ -30,6 +40,169 @@ VALID_DTYPES = ("float32", "float64")
 
 # Version of the serialized schema. Bump only on breaking format changes.
 SCHEMA_VERSION = 1
+
+# --- Parameter metadata for describe() ------------------------------------
+# Each entry: (default, valid_values, description, cache_implications)
+_PARAM_META: Dict[str, Dict[str, Any]] = {
+    "backbone": {
+        "type": "str",
+        "default": "mobilenet_v3_small",
+        "valid_values": "registry names (v0.3: 'mobilenet_v3_small')",
+        "description": "Backbone name from the registry.",
+        "example": "resnet18",
+        "cache_implications": "Changes backbone identity in cache key.",
+        "interaction": "Determines feature_dim and parameter count.",
+    },
+    "whitening": {
+        "type": "str",
+        "default": "fk",
+        "valid_values": VALID_WHITENING,
+        "description": "Feature whitening: 'fk' (discriminative FK whitening) or 'none' (raw features).",
+        "example": "fk",
+        "cache_implications": "None — projection is fitted, not cached.",
+        "interaction": "With 'none', shrinkage has no effect.",
+    },
+    "shrinkage": {
+        "type": "str",
+        "default": "diagonal",
+        "valid_values": VALID_SHRINKAGE,
+        "description": "Covariance shrinkage target for the FK within-class covariance.",
+        "example": "diagonal",
+        "cache_implications": "None — projection is fitted, not cached.",
+        "interaction": "Only applies when whitening='fk'. With whitening='none', ignored.",
+    },
+    "shrinkage_alpha": {
+        "type": "float",
+        "default": 0.5,
+        "valid_values": "[0.0, 1.0]",
+        "description": "Shrinkage intensity: (1 - alpha) * S_W + alpha * T.",
+        "example": 0.25,
+        "cache_implications": "None — projection is fitted, not cached.",
+        "interaction": "Only meaningful when shrinkage != 'none' and whitening='fk'.",
+    },
+    "regularization": {
+        "type": "float",
+        "default": 1e-4,
+        "valid_values": "> 0",
+        "description": "Ridge regularization lambda for the analytic classifier.",
+        "example": 1e-3,
+        "cache_implications": "None — classifier is fitted, not cached.",
+        "interaction": "Higher values increase bias, reduce variance. Critical for d ≈ n regimes.",
+    },
+    "projection_dim": {
+        "type": "Optional[int]",
+        "default": None,
+        "valid_values": ">= 1 or None (auto-resolved at fit time)",
+        "description": "Max discriminative directions for FK. None -> min(128, feature_dim, C-1).",
+        "example": 32,
+        "cache_implications": "None — projection is fitted, not cached.",
+        "interaction": "FK can never keep more than C-1 directions. None auto-resolves.",
+    },
+    "seed": {
+        "type": "int",
+        "default": 42,
+        "valid_values": "any int",
+        "description": "Determinism seed for the dataset split (and future random stages).",
+        "example": 7,
+        "cache_implications": "Affects split but not feature cache (split is post-extraction).",
+        "interaction": "Deterministic hash-based split depends on this.",
+    },
+    "device": {
+        "type": "str",
+        "default": "auto",
+        "valid_values": VALID_DEVICES,
+        "description": "'auto' (CUDA when available, else CPU), 'cpu', or 'cuda'.",
+        "example": "cpu",
+        "cache_implications": "None — features are stored as numpy arrays regardless of device.",
+        "interaction": "CPU is a first-class path (classroom use case).",
+    },
+    "dtype": {
+        "type": "str",
+        "default": "float32",
+        "valid_values": VALID_DTYPES,
+        "description": "Feature storage dtype. Cached feature matrices use this dtype; "
+        "solves internally promote to float64.",
+        "example": "float64",
+        "cache_implications": "Changes dtype in cache key — different dtype = separate cache entry.",
+        "interaction": "float32 is faster to cache; float64 avoids any rounding. "
+        "Internal solves always use float64.",
+    },
+    "eigenvalue_floor": {
+        "type": "Optional[float]",
+        "default": None,
+        "valid_values": "> 0 or None (uses floor_ratio * lambda_max)",
+        "description": "Absolute eigenvalue floor for FK's inverse square root.",
+        "example": 1e-8,
+        "cache_implications": "None — projection is fitted, not cached.",
+        "interaction": "Overrides floor_ratio when set. Always at least eps * lambda_max.",
+    },
+    "floor_ratio": {
+        "type": "float",
+        "default": 1e-4,
+        "valid_values": "> 0",
+        "description": "Relative eigenvalue floor for FK when eigenvalue_floor is unset.",
+        "example": 1e-6,
+        "cache_implications": "None — projection is fitted, not cached.",
+        "interaction": "Ignored when eigenvalue_floor is explicitly set.",
+    },
+    "cache_dir": {
+        "type": "str",
+        "default": ".vyntri_cache",
+        "valid_values": "any valid path string",
+        "description": "Directory for the feature cache.",
+        "example": "./my_cache",
+        "cache_implications": "Determines where cached features are stored.",
+        "interaction": "Separate cache dirs do not share entries.",
+    },
+    "cache_enabled": {
+        "type": "bool",
+        "default": True,
+        "valid_values": "True / False",
+        "description": "Whether extracted features are persisted and reused.",
+        "example": False,
+        "cache_implications": "When False, extraction always runs from scratch.",
+        "interaction": "Disabling is useful for debugging or one-off runs.",
+    },
+    "batch_size": {
+        "type": "int",
+        "default": 32,
+        "valid_values": ">= 1",
+        "description": "Extraction/inference batch size.",
+        "example": 64,
+        "cache_implications": "None — output is identical regardless of batch size.",
+        "interaction": "Larger batches are faster on GPU; CPU benefit varies.",
+    },
+    "num_workers": {
+        "type": "int",
+        "default": 0,
+        "valid_values": ">= 0",
+        "description": "DataLoader workers for extraction (0 = main process; safest default).",
+        "example": 2,
+        "cache_implications": "None — output is identical regardless of workers.",
+        "interaction": "0 is safest for CPU; >0 can speed up on multi-core.",
+    },
+    "val_fraction": {
+        "type": "float",
+        "default": 0.2,
+        "valid_values": "(0, 1)",
+        "description": "Fraction of a single-folder dataset held out for validation at fit.",
+        "example": 0.3,
+        "cache_implications": "None — split is post-extraction.",
+        "interaction": "Affects only single-folder (non-explicit) layouts.",
+    },
+    "input_size": {
+        "type": "int",
+        "default": 224,
+        "valid_values": ">= 16",
+        "description": "Center-crop size fed to the backbone (ImageNet preprocessing).",
+        "example": 224,
+        "cache_implications": "Changes transform signature in cache key.",
+        "interaction": "Most backbones expect 224; changing may reduce accuracy.",
+    },
+}
+
+# Parameters that feed into the feature cache key (§10).
+_CACHE_RELEVANT = ("dtype", "input_size", "backbone", "cache_dir")
 
 
 @dataclass
@@ -111,8 +284,28 @@ class Config:
         self.validate()
 
     # ------------------------------------------------------------------
+    def __repr__(self) -> str:
+        """Show non-default values for quick inspection (§18)."""
+        defaults = Config.__dataclass_fields__
+        changed = {}
+        for name in defaults:
+            val = getattr(self, name)
+            default = defaults[name].default
+            if val != default:
+                changed[name] = val
+        if not changed:
+            return "Config(defaults)"
+        items = ", ".join(f"{k}={v!r}" for k, v in changed.items())
+        return f"Config({items})"
+
+    # ------------------------------------------------------------------
     def validate(self) -> None:
         """Raise :class:`ConfigurationError` on any invalid value."""
+        if self.backbone not in available_backbones():
+            raise ConfigurationError(
+                f"Invalid backbone {self.backbone!r}. Available backbones: "
+                f"{available_backbones()}. New backbones arrive in v0.4."
+            )
         if self.whitening not in VALID_WHITENING:
             raise ConfigurationError(
                 f"Invalid whitening {self.whitening!r}. Valid values: {VALID_WHITENING}. "
@@ -165,6 +358,8 @@ class Config:
             )
 
     # ------------------------------------------------------------------
+    # Export / import (v0.3, §18, §50)
+    # ------------------------------------------------------------------
     def to_dict(self) -> dict:
         """Plain-dict view of the configuration (JSON-serializable)."""
         return {f.name: getattr(self, f.name) for f in fields(self)}
@@ -175,12 +370,138 @@ class Config:
         known = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in data.items() if k in known})
 
+    def to_json(self, indent: int = 2) -> str:
+        """Serialize the configuration to a JSON string (§50)."""
+        return json.dumps(self.to_dict(), indent=indent, sort_keys=True)
+
+    @classmethod
+    def from_json(cls, text: str) -> "Config":
+        """Build a validated Config from a JSON string (§50)."""
+        return cls.from_dict(json.loads(text))
+
     def copy(self, **overrides) -> "Config":
         """Return a copy with ``overrides`` applied and validated."""
         values = self.to_dict()
         values.update(overrides)
         return Config.from_dict(values)
 
+    # ------------------------------------------------------------------
+    # Parameter documentation (v0.3, §17)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def describe() -> Dict[str, Dict[str, Any]]:
+        """Structured parameter documentation for every public field.
+
+        Returns a dict keyed by parameter name, each value containing:
+        type, default, valid_values, description, example,
+        cache_implications, interaction.
+        """
+        return {k: dict(v) for k, v in _PARAM_META.items()}
+
+    def describe_param(self, name: str) -> Dict[str, Any]:
+        """Return documentation for a single parameter (§17).
+
+        Raises :class:`ConfigurationError` for unknown parameter names.
+        """
+        if name not in _PARAM_META:
+            valid = sorted(_PARAM_META.keys())
+            raise ConfigurationError(
+                f"Unknown parameter {name!r}. Valid parameters: {valid}."
+            )
+        info = dict(_PARAM_META[name])
+        info["current_value"] = getattr(self, name)
+        return info
+
+    def cache_relevant_keys(self) -> Dict[str, Any]:
+        """Return the subset of config values that affect the feature cache key.
+
+        These are the parameters that, when changed, produce a different
+        cache entry (Master spec §10).
+        """
+        return {k: getattr(self, k) for k in _CACHE_RELEVANT}
+
+    # ------------------------------------------------------------------
+    # Cross-field interaction notes (v0.3, §17)
+    # ------------------------------------------------------------------
+    def interaction_notes(self) -> List[str]:
+        """Human-readable notes about cross-field interactions.
+
+        Returns a list of note strings describing how the current parameter
+        values interact (e.g., shrinkage is ignored when whitening='none').
+        """
+        notes: List[str] = []
+        if self.whitening == "none" and self.shrinkage != "none":
+            notes.append(
+                f"shrinkage={self.shrinkage!r} is ignored because whitening='none'. "
+                "Shrinkage only applies to the FK within-class covariance."
+            )
+        if self.eigenvalue_floor is not None:
+            notes.append(
+                f"eigenvalue_floor={self.eigenvalue_floor} overrides floor_ratio "
+                f"({self.floor_ratio}). The effective floor is always at least "
+                "eps * lambda_max."
+            )
+        if self.dtype == "float64":
+            notes.append(
+                "dtype='float64' doubles storage and cache size vs float32. "
+                "Internal solves always use float64 regardless."
+            )
+        if self.projection_dim is None:
+            notes.append(
+                "projection_dim is auto-resolved at fit time to "
+                "min(128, feature_dim, n_classes - 1)."
+            )
+        if self.cache_enabled and self.cache_dir == ".vyntri_cache":
+            notes.append(
+                "Using default cache_dir='.vyntri_cache'. Change cache_dir "
+                "to isolate caches for different experiments."
+            )
+        return notes
+
+    # ------------------------------------------------------------------
+    # Critical-parameter change detection (v0.3, §18)
+    # ------------------------------------------------------------------
+    # Parameters that require re-extraction of features when changed.
+    _CRITICAL_EXTRACT = frozenset({"backbone", "dtype", "input_size"})
+    # Parameters that require re-fitting the projection when changed.
+    _CRITICAL_FIT = frozenset({
+        "whitening", "shrinkage", "shrinkage_alpha", "projection_dim",
+        "regularization", "eigenvalue_floor", "floor_ratio",
+    })
+
+    def diff_from(self, other: "Config") -> Dict[str, Tuple[Any, Any]]:
+        """Compare this config to another, returning changed fields.
+
+        Returns ``{param_name: (old_value, new_value)}`` for parameters
+        that differ.  Useful for detecting which stage of the pipeline
+        is invalidated by a config change.
+        """
+        changes: Dict[str, Tuple[Any, Any]] = {}
+        for f in fields(self):
+            a = getattr(self, f.name)
+            b = getattr(other, f.name)
+            if a != b:
+                changes[f.name] = (b, a)
+        return changes
+
+    def classify_changes(self, other: "Config") -> Dict[str, List[str]]:
+        """Classify changes from ``other`` into pipeline stages.
+
+        Returns ``{"extraction": [...], "fit": [...], "safe": [...]}``.
+        """
+        changes = self.diff_from(other)
+        result: Dict[str, List[str]] = {"extraction": [], "fit": [], "safe": []}
+        for name, (old, new) in changes.items():
+            if name in self._CRITICAL_EXTRACT:
+                result["extraction"].append(name)
+            elif name in self._CRITICAL_FIT:
+                result["fit"].append(name)
+            else:
+                result["safe"].append(name)
+        return result
+
+    # ------------------------------------------------------------------
+    # Fit-time resolution
     # ------------------------------------------------------------------
     def _resolved_projection_dim(self, feature_dim: int, n_classes: int) -> int:
         """Resolve ``projection_dim`` at fit time."""

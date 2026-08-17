@@ -97,6 +97,22 @@ def test_fk_state_roundtrip(classy_features):
     assert np.allclose(clone.transform(X), proj.transform(X))
 
 
+def test_fk_effective_floor_diagnostic(classy_features):
+    X, y = classy_features
+    proj = FKProjection(floor_ratio=1e-4).fit(X, y)
+    assert proj.effective_floor_ is not None
+    eps = np.finfo(np.float64).eps
+    lam_max = float(np.max(proj.within_spectrum_))
+    assert proj.effective_floor_ >= eps * lam_max  # never below machine floor
+    # Explicit absolute floor overrides the ratio.
+    explicit = FKProjection(eigenvalue_floor=1e-6).fit(X, y)
+    assert explicit.effective_floor_ == 1e-6
+    # Survives state_dict round trip.
+    clone = FKProjection()
+    clone.load_state_dict(proj.state_dict())
+    assert clone.effective_floor_ == proj.effective_floor_
+
+
 def test_shrinkage_diagonal_lowers_condition():
     rng = np.random.default_rng(6)
     X = rng.normal(size=(200, 20)).astype(np.float32)

@@ -115,24 +115,25 @@ per-task accuracy can shift because the joint solution legitimately
 re-allocates boundaries as classes arrive. Memory note: the statistics are
 `O(d²)`, so they beat raw features when `n >> d` and are larger at `n < d`.
 
-## Features (v0.1)
+## Features (v0.3)
 
 | Area | What |
 |---|---|
 | Data | folder-per-class and explicit train/val/test layouts, deterministic hash-based stratified split, tiny-class handling |
-| Backbone | MobileNetV3-Small (frozen, ImageNet pretrained) |
+| Backbone | MobileNetV3-Small (frozen, ImageNet pretrained); registry validated at construction |
 | Whitening | FK/discriminative whitening with eigenvalue flooring (float64-stable) |
 | Shrinkage | diagonal covariance shrinkage (`shrinkage_alpha`) |
 | Classifier | analytic ridge, float64 solve, condition diagnostics |
 | Evaluation | accuracy, macro/weighted F1, balanced accuracy, confusion matrix |
 | Persistence | `.vyntri` zip (JSON + npy) — schema-versioned, no pickle on load |
 | Continual | `update()` via sufficient statistics; stable class registry; sequential == joint (measured) |
-| Reproducibility | `seed`, resolved config stored with the model |
+| Config (v0.3) | validated advanced controls (whitening/shrinkage/alpha/regularization/projection_dim/dtype/seed/device/cache), `describe()`, JSON export/import, interaction notes, non-default `repr` |
+| Reproducibility | `seed`, resolved config stored with the fitted model |
 
-**Not in v0.2 (roadmap):** advanced configuration layer (v0.3), ResNet18/50
-(v0.4), gradient fine-tuning (`fine_tune`, v0.5), target/time scheduling
-(v0.6), automatic backbone selection (v0.7), advanced analytic methods
-(v0.8). Calling these raises a clear error stating the planned version.
+**Not in v0.3 (roadmap):** ResNet18/50 (v0.4), gradient fine-tuning
+(`fine_tune`, v0.5), target/time scheduling (v0.6), automatic backbone
+selection (v0.7), advanced analytic methods (v0.8). Calling these raises a
+clear error stating the planned version.
 
 ## Configuration
 
@@ -148,8 +149,33 @@ All defaults are documented with provenance:
 - `val_fraction=0.2` — deterministic 80/20 train/validation split; V3 used
   60/20/20 including a research test fold.
 
-Advanced controls: `projection_dim`, `dtype`, `eigenvalue_floor`,
-`floor_ratio`, `device`, `cache_dir`, `batch_size`, `seed`.
+Advanced controls (all validated at construction): `whitening`, `shrinkage`,
+`shrinkage_alpha`, `regularization`, `projection_dim`, `dtype`,
+`eigenvalue_floor`, `floor_ratio`, `device`, `cache_dir`, `cache_enabled`,
+`batch_size`, `num_workers`, `input_size`, `seed`. Every parameter is
+documented in code with type, valid values, example, interaction notes, and
+cache implications:
+
+```python
+from vyntri import Config
+
+model.config.describe_param("shrinkage_alpha")  # one parameter
+Config.describe()                                # all parameters
+
+# JSON export / import round-trips through validation
+cfg_json = model.config.to_json()
+restored = Config.from_json(cfg_json)
+
+print(model.config)          # shows only non-default values
+model.config.interaction_notes()  # e.g. shrinkage is ignored when whitening="none"
+```
+
+The *resolved* configuration (e.g. the auto-picked `projection_dim`) is
+stored with the fitted model and is authoritative for all post-fit
+operations: mutating `model.config` after `fit()` affects only the next
+`fit()`, never the interpretation of the current model (Master spec §18).
+`model.config.classify_changes(other)` reports which pipeline stages a
+config change would invalidate (`extraction` / `fit` / `safe`).
 
 ## Research foundation
 
@@ -166,7 +192,7 @@ zero-cost proxies) intentionally stay in the research repository.
 
 - Image classification on folder-per-class data only (no detection /
   segmentation).
-- v0.1 ships one backbone; more arrive in v0.4.
+- v0.3 ships one backbone; more arrive in v0.4.
 - CPU timings are single-machine; relative cost ratios are robust, absolute
   times vary.
 - In regimes the research did not cover (very large per-class sample counts,

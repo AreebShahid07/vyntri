@@ -80,6 +80,8 @@ class FKProjection:
         self.shrinkage_alpha_: float = 0.0
         self.classes_: Optional[np.ndarray] = None
         self.effective_rank_: Optional[int] = None
+        self.effective_floor_: Optional[float] = None
+        """Actual eigenvalue floor applied during fit (v0.3 diagnostic)."""
 
     # ------------------------------------------------------------------
     def fit(self, features: np.ndarray, labels: np.ndarray) -> "FKProjection":
@@ -181,6 +183,8 @@ class FKProjection:
         eps = np.finfo(np.float64).eps
         floor = max(floor, eps * lam_max)
 
+        self.effective_floor_ = float(floor)
+
         floored = np.maximum(eigvals, floor)
         inv_sqrt = (eigvecs * (floored ** -0.5)) @ eigvecs.T
 
@@ -234,6 +238,7 @@ class FKProjection:
             "within_spectrum_": self.within_spectrum_,
             "classes_": None if self.classes_ is None else list(self.classes_),
             "effective_rank_": self.effective_rank_,
+            "effective_floor_": self.effective_floor_,
         }
 
     def load_state_dict(self, state: dict) -> "FKProjection":
@@ -249,6 +254,7 @@ class FKProjection:
         self.within_spectrum_ = state["within_spectrum_"]
         self.classes_ = np.asarray(state["classes_"]) if state.get("classes_") is not None else None
         self.effective_rank_ = state.get("effective_rank_")
+        self.effective_floor_ = state.get("effective_floor_")
         return self
 
 

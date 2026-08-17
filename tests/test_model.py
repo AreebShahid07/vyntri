@@ -197,6 +197,34 @@ def test_whitening_none_pipeline(tmp_path):
     assert result.accuracy >= 0.8
 
 
+def test_post_fit_config_mutation_does_not_change_inference(tmp_path):
+    """Mutating model.config after fit must not silently change the trained
+    model: post-fit operations read the fitted (resolved) config (§18)."""
+    data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
+    model = _fast_model(tmp_path).fit(str(data))
+    img = str(data / "blue" / "blue_05.png")
+    acc_before = model.evaluate(str(data)).accuracy
+    conf_before = model.predict(img).confidence
+
+    # User mutates current config (only the next fit would pick this up).
+    model.config.input_size = 96
+    model.config.dtype = "float64"
+
+    assert model.evaluate(str(data)).accuracy == acc_before
+    p = model.predict(img)
+    assert p.label == "blue"
+    assert abs(p.confidence - conf_before) < 1e-9
+
+
+def test_fitted_config_is_stored_and_authoritative(tmp_path):
+    data = make_image_dataset(tmp_path / "data", classes=("red", "green"), per_class=6)
+    model = _fast_model(tmp_path, projection_dim=2).fit(str(data))
+    stored = model.metadata_["config"]
+    # projection_dim=None was auto-resolved and pinned in the stored config.
+    assert stored["projection_dim"] == 2
+    assert model._fitted_config().regularization == model.config.regularization
+
+
 def test_refit_with_new_config(tmp_path):
     data = make_image_dataset(tmp_path / "data", classes=("red", "green"), per_class=6)
     model = _fast_model(tmp_path).fit(str(data))

@@ -66,7 +66,13 @@ class Vyntri:
 
     def __init__(self, **kwargs) -> None:
         # Accept any Config field as a keyword (layer 3/4 control).
-        self.config = Config(**kwargs)
+        try:
+            self.config = Config(**kwargs)
+        except TypeError as exc:
+            raise ConfigurationError(
+                f"Unknown configuration parameter in Vyntri(**kwargs): {exc}. "
+                f"Valid parameters: {sorted(f.name for f in Config.__dataclass_fields__.values())}."
+            ) from exc
         self._state = "new"
 
         # Fitted artifacts
@@ -285,7 +291,10 @@ class Vyntri:
         """Evaluate on a test folder. Never changes model state (§21, §69)."""
         _require_fitted(self)
         t0 = time.perf_counter()
-        cfg = self.config
+        # Post-fit operations use the config the model was *fitted* with, never
+        # the mutable current config: mutating model.config after fit affects
+        # only the next fit, not this model's interpretation (Master spec §18).
+        cfg = self._fitted_config()
 
         # Accept either an explicit test folder or a plain folder-per-class set.
         layout = detect_layout(test_dataset)
@@ -689,11 +698,12 @@ class Vyntri:
         return np.asarray(features)
 
     def _extract_single(self, img: Image.Image) -> np.ndarray:
-        transform = get_transform(self.config.input_size)
-        tensor = transform(img).unsqueeze(0).to(self._device())
+        cfg = self._fitted_config()
+        transform = get_transform(cfg.input_size)
+        tensor = transform(img).unsqueeze(0).to(self._device(cfg.device))
         with torch.no_grad():
             feats = self.backbone_(tensor).cpu().numpy().flatten()
-        return feats.reshape(1, -1).astype(self.config.dtype)
+        return feats.reshape(1, -1).astype(cfg.dtype)
 
     def _predict_features(self, features: np.ndarray):
         proj = self._project(features)
@@ -703,10 +713,10 @@ class Vyntri:
         idx = int(np.argmax(proba, axis=1)[0])
         return self.classes_[idx], float(proba[0, idx])
 
-    def _device(self):
-        if self.config.device == "auto":
+    def _device(self, device: str = "auto"):
+        if device == "auto":
             return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        return torch.device(self.config.device)
+        return torch.device(device)
 
     def _effective_projection_dim(self) -> int:
         if self.projection_ is None:

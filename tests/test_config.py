@@ -1,6 +1,9 @@
-"""Config validation tests (Master spec §17, §18)."""
+"""Config validation tests (Master spec §17, §18, §50)."""
 
 from __future__ import annotations
+
+import json
+from dataclasses import fields
 
 import pytest
 
@@ -18,6 +21,8 @@ def test_defaults():
 
 
 def test_invalid_values_rejected():
+    with pytest.raises(ConfigurationError):
+        Config(backbone="resnet18")  # not registered until v0.4
     with pytest.raises(ConfigurationError):
         Config(whitening="lda")
     with pytest.raises(ConfigurationError):
@@ -40,6 +45,11 @@ def test_to_dict_roundtrip():
     cfg = Config(backbone="mobilenet_v3_small", shrinkage_alpha=0.25, seed=7)
     restored = Config.from_dict(cfg.to_dict())
     assert restored == cfg
+
+
+def test_unknown_kwarg_raises_configuration_error():
+    with pytest.raises(ConfigurationError, match="Unknown configuration parameter"):
+        Vyntri(whitening="fk", no_such_option=True)
 
 
 def test_advanced_user_config():
@@ -67,3 +77,79 @@ def test_predict_before_fit_raises(tiny_dataset):
         model.predict_batch(".")
     with pytest.raises(ConfigurationError):
         model.save("m.vyntri")
+
+
+def test_describe_covers_all_fields():
+    describe = Config.describe()
+    names = {f.name for f in fields(Config)}
+    assert set(describe) == names
+    for info in describe.values():
+        for key in ("type", "default", "valid_values", "description", "example",
+                    "cache_implications", "interaction"):
+            assert key in info, f"missing {key!r} in describe() for {info}"
+
+
+def test_describe_param_includes_current_value():
+    cfg = Config(shrinkage_alpha=0.25)
+    info = cfg.describe_param("shrinkage_alpha")
+    assert info["current_value"] == 0.25
+    assert info["default"] == 0.5
+
+
+def test_describe_param_unknown_raises():
+    with pytest.raises(ConfigurationError, match="Unknown parameter"):
+        Config().describe_param("learning_rate")
+
+
+def test_json_roundtrip():
+    cfg = Config(regularization=1e-3, projection_dim=16, dtype="float64")
+    restored = Config.from_json(cfg.to_json())
+    assert restored == cfg
+    # Raw JSON is plain and schema-complete.
+    raw = json.loads(cfg.to_json())
+    assert raw["regularization"] == 1e-3
+    assert raw["dtype"] == "float64"
+
+
+def test_repr_shows_only_non_defaults():
+    assert repr(Config()) == "Config(defaults)"
+    r = repr(Config(shrinkage_alpha=0.25, seed=7))
+    assert "shrinkage_alpha=0.25" in r
+    assert "seed=7" in r
+    assert "regularization" not in r  # default value omitted
+
+
+def test_cache_relevant_keys():
+    keys = Config().cache_relevant_keys()
+    assert set(keys) == {"dtype", "input_size", "backbone", "cache_dir"}
+    assert keys["dtype"] == "float32"
+
+
+def test_interaction_notes_whitening_none():
+    cfg = Config(whitening="none", shrinkage="diagonal")
+    notes = cfg.interaction_notes()
+    assert any("shrinkage" in n and "ignored" in n for n in notes)
+
+
+def test_interaction_notes_defaults():
+    notes = Config().interaction_notes()
+    assert any("projection_dim is auto-resolved" in n for n in notes)
+
+
+def test_diff_and_classify_changes():
+    base = Config()
+    changed = base.copy(dtype="float64", shrinkage="none", cache_dir="./other_cache")
+    diff = base.diff_from(changed)
+    assert set(diff) == {"dtype", "shrinkage", "cache_dir"}
+    classified = base.classify_changes(changed)
+    assert classified["extraction"] == ["dtype"]
+    assert classified["fit"] == ["shrinkage"]
+    assert classified["safe"] == ["cache_dir"]
+
+
+def test_copy_applies_overrides_and_validates():
+    cfg = Config(seed=7)
+    assert cfg.copy(seed=1).seed == 1
+    assert cfg.seed == 7  # original unchanged
+    with pytest.raises(ConfigurationError):
+        cfg.copy(regularization=-1.0)
