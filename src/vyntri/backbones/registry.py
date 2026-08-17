@@ -1,12 +1,16 @@
 """Pretrained backbone registry (Master spec §11).
 
-v0.1 ships a single backbone -- MobileNetV3-Small -- chosen for the
-ordinary-laptop classroom use case (CPU-friendly, fast, 576-d features).
-The registry design allows adding ResNet18/50 in v0.4 without API changes.
+v0.4 ships three backbones -- MobileNetV3-Small (default, chosen for the
+ordinary-laptop classroom use case: CPU-friendly, fast, 576-d features),
+ResNet18 (512-d), and ResNet50 (2048-d, highest capacity, slowest on CPU).
+All share one ImageNet preprocessing system (resize-256 -> center-crop ->
+normalize) and expose a frozen feature endpoint.
 
 Each entry carries: canonical name, constructor, pretrained weight
 identifier, preprocessing (owned by the backbone), feature endpoint,
-feature dimension, parameter count, and CPU viability.
+feature dimension, parameter count, and CPU viability. ``parameter_count``
+is the full torchvision model count (including the classification head that
+Vyntri replaces with an identity), consistent across all entries.
 """
 
 from __future__ import annotations
@@ -44,6 +48,22 @@ def _mobilenet_v3_small() -> torch.nn.Module:
     return model
 
 
+def _resnet18() -> torch.nn.Module:
+    weights = models.ResNet18_Weights.IMAGENET1K_V1
+    model = models.resnet18(weights=weights)
+    model.fc = torch.nn.Identity()  # feature endpoint (post-avgpool, 512-d)
+    model.eval()
+    return model
+
+
+def _resnet50() -> torch.nn.Module:
+    weights = models.ResNet50_Weights.IMAGENET1K_V1
+    model = models.resnet50(weights=weights)
+    model.fc = torch.nn.Identity()  # feature endpoint (post-avgpool, 2048-d)
+    model.eval()
+    return model
+
+
 _BACKBONES: Dict[str, BackboneInfo] = {}
 
 
@@ -59,6 +79,28 @@ _register(
         parameter_count=2_542_856,
         cpu_viable=True,
         factory=_mobilenet_v3_small,
+    )
+)
+
+_register(
+    BackboneInfo(
+        name="resnet18",
+        feature_dim=512,
+        pretrained_id="ResNet18_Weights.IMAGENET1K_V1",
+        parameter_count=11_689_512,
+        cpu_viable=True,
+        factory=_resnet18,
+    )
+)
+
+_register(
+    BackboneInfo(
+        name="resnet50",
+        feature_dim=2048,
+        pretrained_id="ResNet50_Weights.IMAGENET1K_V1",
+        parameter_count=25_557_032,
+        cpu_viable=True,
+        factory=_resnet50,
     )
 )
 

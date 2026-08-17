@@ -84,6 +84,43 @@ def test_predict_batch_csv_json_output(tmp_path):
         model.predict_batch(str(data), out_path=str(tmp_path / "preds.txt"))
 
 
+def test_resnet18_backbone_pipeline(tmp_path):
+    """End-to-end fit/evaluate with the v0.4 ResNet18 backbone (§51).
+    Downloads ResNet18 ImageNet weights on first use (torch hub caches them)."""
+    data = make_image_dataset(tmp_path / "train_data", classes=("red", "green", "blue", "yellow"), per_class=8)
+    test = make_image_dataset(tmp_path / "test_data", classes=("red", "green", "blue", "yellow"), per_class=5, seed=99)
+
+    model = _fast_model(tmp_path, backbone="resnet18")
+    model.fit(str(data))
+    assert model.feature_dim_ == 512
+    assert model.metadata_["backbone_id"].startswith("resnet18@")
+    assert model.validation_accuracy_ >= 0.75
+
+    result = model.evaluate(str(test))
+    assert result.accuracy >= 0.8
+    assert result.confusion_matrix.shape == (4, 4)
+
+    # Predictions work with the non-default backbone too.
+    assert model.predict(str(data / "red" / "red_00.png")).label == "red"
+
+
+def test_resnet50_backbone_pipeline(tmp_path):
+    """End-to-end fit/evaluate with the v0.4 ResNet50 backbone (§51).
+    Downloads ResNet50 ImageNet weights on first use (torch hub caches them)."""
+    data = make_image_dataset(tmp_path / "train_data", classes=("red", "green", "blue"), per_class=6)
+    test = make_image_dataset(tmp_path / "test_data", classes=("red", "green", "blue"), per_class=4, seed=99)
+
+    model = _fast_model(tmp_path, backbone="resnet50")
+    model.fit(str(data))
+    assert model.feature_dim_ == 2048
+    assert model.metadata_["backbone_id"].startswith("resnet50@")
+    assert model.validation_accuracy_ >= 0.75
+
+    result = model.evaluate(str(test))
+    assert result.accuracy >= 0.8
+    assert result.confusion_matrix.shape == (3, 3)
+
+
 def test_explicit_split_fit(tmp_path):
     from conftest import make_split_dataset
 

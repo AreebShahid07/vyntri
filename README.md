@@ -115,12 +115,12 @@ per-task accuracy can shift because the joint solution legitimately
 re-allocates boundaries as classes arrive. Memory note: the statistics are
 `O(d²)`, so they beat raw features when `n >> d` and are larger at `n < d`.
 
-## Features (v0.3)
+## Features (v0.4)
 
 | Area | What |
 |---|---|
 | Data | folder-per-class and explicit train/val/test layouts, deterministic hash-based stratified split, tiny-class handling |
-| Backbone | MobileNetV3-Small (frozen, ImageNet pretrained); registry validated at construction |
+| Backbone | MobileNetV3-Small + ResNet18 + ResNet50 (frozen, ImageNet pretrained); registry validated at construction |
 | Whitening | FK/discriminative whitening with eigenvalue flooring (float64-stable) |
 | Shrinkage | diagonal covariance shrinkage (`shrinkage_alpha`) |
 | Classifier | analytic ridge, float64 solve, condition diagnostics |
@@ -130,10 +130,24 @@ re-allocates boundaries as classes arrive. Memory note: the statistics are
 | Config (v0.3) | validated advanced controls (whitening/shrinkage/alpha/regularization/projection_dim/dtype/seed/device/cache), `describe()`, JSON export/import, interaction notes, non-default `repr` |
 | Reproducibility | `seed`, resolved config stored with the fitted model |
 
-**Not in v0.3 (roadmap):** ResNet18/50 (v0.4), gradient fine-tuning
-(`fine_tune`, v0.5), target/time scheduling (v0.6), automatic backbone
-selection (v0.7), advanced analytic methods (v0.8). Calling these raises a
-clear error stating the planned version.
+**Not in v0.4 (roadmap):** gradient fine-tuning (`fine_tune`, v0.5),
+target/time scheduling (v0.6), automatic backbone selection (v0.7),
+advanced analytic methods (v0.8). Unavailable options raise a clear error.
+
+## Backbones
+
+| Backbone | Features | Params | Pretrained weights | CPU |
+|---|---|---|---|---|
+| `mobilenet_v3_small` (default) | 576 | 2.5M | `MobileNet_V3_Small_Weights.IMAGENET1K_V1` | ✅ fast |
+| `resnet18` | 512 | 11.7M | `ResNet18_Weights.IMAGENET1K_V1` | ✅ ~4× slower than MobileNet |
+| `resnet50` | 2048 | 25.6M | `ResNet50_Weights.IMAGENET1K_V1` | ✅ ~2× slower than ResNet18 |
+
+All three share one ImageNet preprocessing system (resize-256 → center-crop
+→ normalize) and expose a frozen feature endpoint (`classifier`/`fc`
+replaced with an identity). Switch with `Vyntri(backbone="resnet18")` or
+`Vyntri(backbone="resnet50")`. The registry validates names at construction
+and embeds the exact pretrained weights in the feature-cache key, so
+switching backbones never reuses another backbone's cached features.
 
 ## Configuration
 
@@ -192,12 +206,29 @@ zero-cost proxies) intentionally stay in the research repository.
 
 - Image classification on folder-per-class data only (no detection /
   segmentation).
-- v0.3 ships one backbone; more arrive in v0.4.
+- Three backbones (MobileNetV3-Small, ResNet18, ResNet50); MobileNetV3-Large
+  is not currently planned.
 - CPU timings are single-machine; relative cost ratios are robust, absolute
   times vary.
 - In regimes the research did not cover (very large per-class sample counts,
   distribution shift), fine-tuning may be competitive or better — measured,
   not assumed.
+
+## Release notes
+
+- **v0.4** — three backbones (MobileNetV3-Small, ResNet18, ResNet50) behind
+  one registry and preprocessing system; backbone names validated at
+  construction; cache keys proven distinct per backbone.
+- **v0.3** — advanced configuration layer: validated controls for whitening,
+  shrinkage, alpha, regularization, projection dimension, dtype, seed,
+  device, cache; `Config.describe()`, JSON export/import, interaction
+  notes, non-default `repr`; resolved config stored with the model.
+- **v0.2** — continual learning: `update()` via sufficient statistics,
+  stable class registry, mixed old/new classes, sequential == joint
+  (measured).
+- **v0.1** — clean core: folder datasets, deterministic split, frozen
+  MobileNetV3-Small features, FK whitening, diagonal shrinkage, analytic
+  ridge, fit/evaluate/predict/predict_batch, save/load, CPU-first.
 
 ## License
 

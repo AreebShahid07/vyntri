@@ -22,7 +22,7 @@ def test_defaults():
 
 def test_invalid_values_rejected():
     with pytest.raises(ConfigurationError):
-        Config(backbone="resnet18")  # not registered until v0.4
+        Config(backbone="efficientnet_b0")  # not in the registry
     with pytest.raises(ConfigurationError):
         Config(whitening="lda")
     with pytest.raises(ConfigurationError):
@@ -50,6 +50,12 @@ def test_to_dict_roundtrip():
 def test_unknown_kwarg_raises_configuration_error():
     with pytest.raises(ConfigurationError, match="Unknown configuration parameter"):
         Vyntri(whitening="fk", no_such_option=True)
+
+
+def test_resnet18_backbone_accepted():
+    cfg = Config(backbone="resnet18")
+    assert cfg.backbone == "resnet18"
+    assert Vyntri(backbone="resnet18").config.backbone == "resnet18"
 
 
 def test_advanced_user_config():

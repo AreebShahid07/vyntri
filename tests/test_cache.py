@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from vyntri.backbones import backbone_identity
 from vyntri.features import FeatureCache, FeatureMatrix, cache_key
 
 
@@ -54,6 +55,19 @@ def test_key_changes_with_provenance():
     assert cache_key(identity, "bb@w2", "t1", "float32") != base  # weights change
     assert cache_key(identity, "bb@w", "t2", "float32") != base  # transform change
     assert cache_key(identity, "bb@w", "t1", "float64") != base  # dtype change
+
+
+def test_key_changes_with_backbone_identity():
+    """Registered backbones have distinct identities, so the same dataset
+    never reuses features extracted by another backbone (§10 provenance)."""
+    identity = {"digest": "d1", "path": "/p"}
+    mb = backbone_identity("mobilenet_v3_small")
+    rn = backbone_identity("resnet18")
+    assert mb != rn
+    assert cache_key(identity, mb, "t", "float32") != cache_key(identity, rn, "t", "float32")
+    # And the identity embeds the exact pretrained weights, not just the name.
+    assert "MobileNet_V3_Small_Weights" in mb
+    assert "ResNet18_Weights" in rn
 
 
 def test_corrupt_entry_is_a_miss(tmp_path):

@@ -3,8 +3,10 @@
 Every public parameter is validated here (Master spec §17). Defaults carry
 their provenance in docstrings and are documented in the README (§73):
 
-- ``backbone="mobilenet_v3_small"`` -- v0.3 ships one backbone: the
-  ordinary-laptop classroom use case (V3 environment: CPU-only).
+- ``backbone="mobilenet_v3_small"`` -- default: the ordinary-laptop
+  classroom use case (V3 environment: CPU-only). v0.4 also ships
+  ``"resnet18"`` (512-d) and ``"resnet50"`` (2048-d, highest capacity)
+  via the shared registry.
 - ``whitening="fk"`` + ``shrinkage="diagonal"`` -- the configuration that won
   the V3 research matrix (fk+diag best in 14/20 dataset x backbone cells;
   V3 report §2, §3).
@@ -47,11 +49,14 @@ _PARAM_META: Dict[str, Dict[str, Any]] = {
     "backbone": {
         "type": "str",
         "default": "mobilenet_v3_small",
-        "valid_values": "registry names (v0.3: 'mobilenet_v3_small')",
-        "description": "Backbone name from the registry.",
-        "example": "resnet18",
+        "valid_values": "registry names (v0.4: 'mobilenet_v3_small', 'resnet18', 'resnet50')",
+        "description": "Backbone name from the registry. All backbones share the "
+        "same ImageNet preprocessing; feature endpoints are 576-d "
+        "(MobileNetV3-Small), 512-d (ResNet18), and 2048-d (ResNet50).",
+        "example": "resnet50",
         "cache_implications": "Changes backbone identity in cache key.",
-        "interaction": "Determines feature_dim and parameter count.",
+        "interaction": "Determines feature_dim and parameter count. Larger "
+        "backbones are slower to extract on CPU but higher capacity.",
     },
     "whitening": {
         "type": "str",
@@ -221,7 +226,8 @@ class Config:
 
     # Layer 3 controls ---------------------------------------------------
     backbone: str = "mobilenet_v3_small"
-    """Backbone name from the registry. v0.1: ``"mobilenet_v3_small"``."""
+    """Backbone name from the registry. v0.4: ``"mobilenet_v3_small"``
+    (default, 576-d), ``"resnet18"`` (512-d), or ``"resnet50"`` (2048-d)."""
 
     whitening: str = "fk"
     """Feature whitening: ``"fk"`` (discriminative FK whitening) or
