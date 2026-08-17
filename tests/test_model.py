@@ -205,9 +205,13 @@ def test_refit_with_new_config(tmp_path):
     assert model.classifier_.lambda_reg == 1e-2
 
 
-def test_update_and_fine_tune_are_explicitly_unavailable(tmp_path):
+def test_update_requires_fitted_model(tmp_path):
     model = Vyntri()
-    with pytest.raises(NotImplementedError):
-        model.update("./x")
+    with pytest.raises(ConfigurationError):
+        model.update(str(tmp_path))
+
+
+def test_fine_tune_is_explicitly_unavailable():
+    model = Vyntri()
     with pytest.raises(NotImplementedError):
         model.fine_tune()

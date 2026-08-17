@@ -31,12 +31,12 @@ Numerical notes
 
 from __future__ import annotations
 
-from typing import Optional, Union
+from typing import Dict, Optional, Union
 
 import numpy as np
 
 from ..exceptions import NumericalError, ProjectionError
-from .shrinkage import shrink_within_class
+from .shrinkage import shrink_within_class_from_stats
 
 
 class FKProjection:
@@ -83,40 +83,82 @@ class FKProjection:
 
     # ------------------------------------------------------------------
     def fit(self, features: np.ndarray, labels: np.ndarray) -> "FKProjection":
+        """Fit from raw features (builds sufficient statistics, then delegates)."""
         features = np.asarray(features)
-        dtype = features.dtype
         unique = np.unique(labels)
+        if len(unique) < 2:
+            raise ProjectionError(
+                f"Need at least 2 classes to fit a projection, got {len(unique)}."
+            )
+        n, d = features.shape
+        if n < 2 or d < 1:
+            raise ProjectionError(f"Need at least 2 samples and 1 feature, got n={n}, d={d}.")
+
+        X64 = features.astype(np.float64)
+        xtx = X64.T @ X64
+        class_sums: Dict[str, np.ndarray] = {}
+        class_counts: Dict[str, int] = {}
+        for c in unique:
+            mask = labels == c
+            class_sums[str(c)] = X64[mask].sum(axis=0)
+            class_counts[str(c)] = int(mask.sum())
+        return self.fit_from_statistics(xtx, class_sums, class_counts, n, dtype=features.dtype)
+
+    def fit_from_statistics(
+        self,
+        xtx: np.ndarray,
+        class_sums: Dict[str, np.ndarray],
+        class_counts: Dict[str, int],
+        n_samples: int,
+        dtype: np.dtype = np.float32,
+    ) -> "FKProjection":
+        """Fit from sufficient statistics (continual-update path, v0.2).
+
+        ``xtx`` is the uncentered Gram ``X^T X`` (float64), ``class_sums`` are
+        per-class feature sums, ``class_counts`` per-class sample counts. This
+        is the *same math* as :meth:`fit` -- the raw-feature path only builds
+        these statistics and delegates -- so a sequential update reproduces a
+        joint refit over all data exactly (V3 Stage 7, measured to 1e-9).
+        """
+        dtype = np.dtype(dtype)
+        unique = np.asarray(sorted(class_sums.keys()))
         if len(unique) < 2:
             raise ProjectionError(
                 f"Need at least 2 classes to fit a projection, got {len(unique)}."
             )
         self.classes_ = unique
 
-        n, d = features.shape
+        n = int(n_samples)
+        d = np.asarray(xtx).shape[0]
         if n < 2 or d < 1:
             raise ProjectionError(f"Need at least 2 samples and 1 feature, got n={n}, d={d}.")
 
         # --- Scatter matrices in float64 (stability hardening) -----------
-        X64 = features.astype(np.float64)
-        mean_global = X64.mean(axis=0)
+        XtX = np.asarray(xtx, dtype=np.float64)
+        global_sum = np.zeros(d, dtype=np.float64)
+        for c in unique:
+            global_sum = global_sum + np.asarray(class_sums[str(c)], dtype=np.float64)
+        mean_global = global_sum / n
         self.mean_ = mean_global.astype(dtype)
 
-        S_W = X64.T @ X64
+        S_W = XtX.copy()
         S_B = np.zeros((d, d), dtype=np.float64)
         for c in unique:
-            mask = labels == c
-            X_c = X64[mask]
-            n_c = X_c.shape[0]
+            s_c = np.asarray(class_sums[str(c)], dtype=np.float64)
+            n_c = int(class_counts[str(c)])
             if n_c == 0:
                 continue
-            mean_c = X_c.mean(axis=0)
+            mean_c = s_c / n_c
             S_W = S_W - n_c * np.outer(mean_c, mean_c)
             diff = (mean_c - mean_global).reshape(-1, 1)
             S_B = S_B + n_c * (diff @ diff.T)
 
         # --- Optional covariance shrinkage -------------------------------
         if self.shrinkage and self.shrinkage != "none":
-            res = shrink_within_class(features, labels, method=self.shrinkage, alpha=self.shrinkage_alpha)
+            res = shrink_within_class_from_stats(
+                XtX, class_sums, class_counts, n,
+                method=self.shrinkage, alpha=self.shrinkage_alpha,
+            )
             self.shrinkage_alpha_ = float(res.alpha)
             S_W = res.covariance
         else:
@@ -145,11 +187,11 @@ class FKProjection:
         # --- Whiten class means; eigen the between-class matrix -----------
         S_B_w = np.zeros((d, d), dtype=np.float64)
         for c in unique:
-            mask = labels == c
-            n_c = int(mask.sum())
+            s_c = np.asarray(class_sums[str(c)], dtype=np.float64)
+            n_c = int(class_counts[str(c)])
             if n_c == 0:
                 continue
-            mean_c = X64[mask].mean(axis=0)
+            mean_c = s_c / n_c
             mu_tilde = inv_sqrt @ (mean_c - mean_global)
             S_B_w = S_B_w + n_c * np.outer(mu_tilde, mu_tilde)
 

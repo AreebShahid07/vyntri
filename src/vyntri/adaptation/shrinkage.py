@@ -12,12 +12,17 @@ v0.1 ships two targets:
 
 Ledoit-Wolf and pooled targets are research-validated but arrive in a later
 version (v0.8) per the version roadmap.
+
+The covariance is estimated from *sufficient statistics* (``X^T X``, per-class
+sums, counts) so the same estimator serves both the initial fit and
+continual updates (v0.2): ``within_class_covariance(features, labels)`` is a
+thin wrapper that builds the statistics and delegates.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Dict, Optional
 
 import numpy as np
 
@@ -50,44 +55,61 @@ def shrink_toward(cov: np.ndarray, target: np.ndarray, alpha: float) -> np.ndarr
     return (1.0 - alpha) * cov + alpha * target
 
 
-def within_class_covariance(features: np.ndarray, labels: np.ndarray) -> np.ndarray:
-    """Pooled within-class covariance (float64, memory-lean).
-
-    Computed as ``X^T X / n - sum_c (n_c/n) mu_c mu_c^T`` to avoid materializing
-    class-centered copies.
-    """
-    features = np.asarray(features, dtype=np.float64)
-    n, d = features.shape
-    if n == 0:
-        raise ProjectionError("Cannot estimate covariance from an empty sample set.")
-    S = (features.T @ features) / n
+def _per_class_stats(features: np.ndarray, labels: np.ndarray):
+    """Per-class sums and counts for float64 features."""
+    class_sums: Dict[str, np.ndarray] = {}
+    class_counts: Dict[str, int] = {}
     for c in np.unique(labels):
         mask = labels == c
-        n_c = int(mask.sum())
-        if n_c == 0:
-            continue
-        mean_c = features[mask].mean(axis=0)
-        S = S - (n_c / n) * np.outer(mean_c, mean_c)
+        class_sums[str(c)] = features[mask].sum(axis=0)
+        class_counts[str(c)] = int(mask.sum())
+    return class_sums, class_counts
+
+
+def _within_class_scatter(
+    xtx: np.ndarray,
+    class_sums: Dict[str, np.ndarray],
+    class_counts: Dict[str, int],
+) -> np.ndarray:
+    """Unscaled within-class scatter ``X^T X - sum_c s_c s_c^T / n_c``."""
+    S = np.asarray(xtx, dtype=np.float64).copy()
+    for c in class_sums:
+        s_c = np.asarray(class_sums[c], dtype=np.float64)
+        n_c = int(class_counts[c])
+        S = S - np.outer(s_c, s_c) / n_c
     return S
 
 
-def shrink_within_class(
-    features: np.ndarray,
-    labels: np.ndarray,
+def within_class_covariance_from_stats(
+    xtx: np.ndarray,
+    class_sums: Dict[str, np.ndarray],
+    class_counts: Dict[str, int],
+    n: int,
+) -> np.ndarray:
+    """Pooled within-class covariance from sufficient statistics."""
+    n = int(n)
+    if n == 0:
+        raise ProjectionError("Cannot estimate covariance from an empty sample set.")
+    return _within_class_scatter(xtx, class_sums, class_counts) / n
+
+
+def within_class_covariance(features: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    """Pooled within-class covariance from raw features (float64)."""
+    features = np.asarray(features, dtype=np.float64)
+    n, _ = features.shape
+    class_sums, class_counts = _per_class_stats(features, labels)
+    return within_class_covariance_from_stats(features.T @ features, class_sums, class_counts, n)
+
+
+def shrink_within_class_from_stats(
+    xtx: np.ndarray,
+    class_sums: Dict[str, np.ndarray],
+    class_counts: Dict[str, int],
+    n: int,
     method: str = "diagonal",
     alpha: Optional[float] = None,
 ) -> ShrinkageResult:
-    """Estimate the pooled within-class covariance with optional shrinkage.
-
-    Parameters
-    ----------
-    features, labels:
-        Training data (labels are class names).
-    method:
-        ``"diagonal"`` or ``"none"``.
-    alpha:
-        Fixed shrinkage intensity in [0, 1] for ``diagonal`` (default 0.5).
-    """
+    """Shrink the pooled within-class covariance from sufficient statistics."""
     method = (method or "none").lower()
     if method not in VALID_SHRINKAGE:
         raise ProjectionError(
@@ -95,7 +117,7 @@ def shrink_within_class(
             "Other targets (ledoit_wolf, pooled, identity) arrive in a later version."
         )
 
-    S = within_class_covariance(features, labels)
+    S = within_class_covariance_from_stats(xtx, class_sums, class_counts, n)
 
     if method == "none":
         return ShrinkageResult(
@@ -114,4 +136,19 @@ def shrink_within_class(
         method="diagonal",
         target="diagonal",
         condition_number=float(np.linalg.cond(cov)),
+    )
+
+
+def shrink_within_class(
+    features: np.ndarray,
+    labels: np.ndarray,
+    method: str = "diagonal",
+    alpha: Optional[float] = None,
+) -> ShrinkageResult:
+    """Estimate the pooled within-class covariance with optional shrinkage."""
+    features = np.asarray(features, dtype=np.float64)
+    n, _ = features.shape
+    class_sums, class_counts = _per_class_stats(features, labels)
+    return shrink_within_class_from_stats(
+        features.T @ features, class_sums, class_counts, n, method=method, alpha=alpha
     )

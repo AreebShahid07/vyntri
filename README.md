@@ -98,6 +98,23 @@ information with full timing breakdown. Feature extraction is cached on disk
 second fit of the same data is much faster, and `model.clear_cache()` resets
 it. A cache hit/miss is always reported.
 
+**Continual learning (v0.2):**
+
+```python
+model.fit("./initial")            # classes: cat, dog
+result = model.update("./new_data")  # adds dog examples + a new class: bird
+print(result.new_classes)         # -> ["bird"]
+```
+
+`update()` maintains sufficient statistics (`X^T X`, per-class sums/counts)
+in the raw feature space and re-solves the FK projection and ridge classifier
+from them — old raw features are never retained. The result matches a joint
+refit over all data (measured, V3 Stage 7); updates are order-invariant and
+handle mixed old/new class batches. It does *not* claim "zero forgetting":
+per-task accuracy can shift because the joint solution legitimately
+re-allocates boundaries as classes arrive. Memory note: the statistics are
+`O(d²)`, so they beat raw features when `n >> d` and are larger at `n < d`.
+
 ## Features (v0.1)
 
 | Area | What |
@@ -109,13 +126,13 @@ it. A cache hit/miss is always reported.
 | Classifier | analytic ridge, float64 solve, condition diagnostics |
 | Evaluation | accuracy, macro/weighted F1, balanced accuracy, confusion matrix |
 | Persistence | `.vyntri` zip (JSON + npy) — schema-versioned, no pickle on load |
+| Continual | `update()` via sufficient statistics; stable class registry; sequential == joint (measured) |
 | Reproducibility | `seed`, resolved config stored with the model |
 
-**Not in v0.1 (roadmap):** continual learning (`update`, v0.2), advanced
-configuration layer (v0.3), ResNet18/50 (v0.4), gradient fine-tuning
-(`fine_tune`, v0.5), target/time scheduling (v0.6), automatic backbone
-selection (v0.7), advanced analytic methods (v0.8). Calling these raises a
-clear error stating the planned version.
+**Not in v0.2 (roadmap):** advanced configuration layer (v0.3), ResNet18/50
+(v0.4), gradient fine-tuning (`fine_tune`, v0.5), target/time scheduling
+(v0.6), automatic backbone selection (v0.7), advanced analytic methods
+(v0.8). Calling these raises a clear error stating the planned version.
 
 ## Configuration
 

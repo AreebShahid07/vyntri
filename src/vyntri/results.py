@@ -81,6 +81,34 @@ class EvaluationResult:
 
 
 @dataclass
+class UpdateResult:
+    """Output of ``model.update("./new_data")`` (v0.2).
+
+    ``in_sample_accuracy`` is accuracy on the update batch itself -- it is
+    NOT a held-out evaluation (use :meth:`evaluate` for that).
+    """
+
+    classes_before: List[str]
+    classes_after: List[str]
+    new_classes: List[str]
+    n_samples: int
+    samples_per_class: Dict[str, int]
+    in_sample_accuracy: Optional[float]
+    timings: Dict[str, float] = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {
+            "classes_before": self.classes_before,
+            "classes_after": self.classes_after,
+            "new_classes": self.new_classes,
+            "n_samples": self.n_samples,
+            "samples_per_class": self.samples_per_class,
+            "in_sample_accuracy": self.in_sample_accuracy,
+            "timings": self.timings,
+        }
+
+
+@dataclass
 class PredictionResult:
     """Output of ``model.predict("./image.jpg")``."""
 

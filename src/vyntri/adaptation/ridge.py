@@ -61,19 +61,55 @@ class AnalyticRidge:
             )
 
         self.condition_number_ = float(np.linalg.cond(G))
+        self.W = self._solve(G, C)
+        return self
+
+    def fit_from_statistics(
+        self,
+        gram_xtx: np.ndarray,
+        per_class_sums: dict,
+        class_names,
+    ) -> "AnalyticRidge":
+        """Fit from sufficient statistics (continual-update path, v0.2).
+
+        ``gram_xtx`` is ``X^T X`` of the (already projected/centered) features
+        and ``per_class_sums`` maps each class to its feature sum -- exactly
+        the two quantities :meth:`fit` computes from raw features, so a
+        sequential update reproduces a joint refit (V3 Stage 7).
+        """
+        class_names = list(class_names)
+        if len(class_names) < 2:
+            raise AdaptationError(
+                f"Need at least 2 classes to fit a classifier, got {len(class_names)}."
+            )
+        G = np.asarray(gram_xtx, dtype=np.float64) + self.lambda_reg * np.eye(
+            np.asarray(gram_xtx).shape[0]
+        )
+        C = np.column_stack(
+            [np.asarray(per_class_sums[c], dtype=np.float64) for c in class_names]
+        )
+        self.classes_ = np.asarray(class_names)
+        self.condition_number_ = float(np.linalg.cond(G))
+        self.W = self._solve(G, C)
+        return self
+
+    def _solve(self, G: np.ndarray, C: np.ndarray) -> np.ndarray:
+        if not np.all(np.isfinite(G)):
+            raise NumericalError(
+                "Gram matrix contains non-finite values. Check for NaN/Inf in features."
+            )
         try:
-            self.W = np.linalg.solve(G, C)
+            W = np.linalg.solve(G, C)
         except np.linalg.LinAlgError as exc:
             raise AdaptationError(
                 f"Analytic ridge solve failed: {exc}. Try increasing regularization "
                 f"(currently {self.lambda_reg})."
             ) from exc
-
-        if not np.all(np.isfinite(self.W)):
+        if not np.all(np.isfinite(W)):
             raise NumericalError(
                 "Ridge solve produced non-finite weights. Try increasing regularization."
             )
-        return self
+        return W
 
     # ------------------------------------------------------------------
     def decision_function(self, features: np.ndarray) -> np.ndarray:

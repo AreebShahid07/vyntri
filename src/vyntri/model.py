@@ -38,13 +38,20 @@ from .exceptions import (
     SerializationError,
 )
 from .data.dataset import IMAGE_EXTENSIONS as _IMAGE_EXTENSIONS
+from .continual import SufficientStatistics
 from .features import FeatureCache, FeatureExtractor, FeatureMatrix, cache_key
 from .evaluation import evaluate_classification
-from .results import AnalysisResult, BatchPredictionResult, EvaluationResult, PredictionResult
+from .results import (
+    AnalysisResult,
+    BatchPredictionResult,
+    EvaluationResult,
+    PredictionResult,
+    UpdateResult,
+)
 from .serialization import load_model as _load_artifact
 from .serialization import save_model as _save_artifact
 
-_FITTED_STATES = ("fitted", "saved", "loaded")
+_FITTED_STATES = ("fitted", "updated", "saved", "loaded")
 
 
 def _require_fitted(model: "Vyntri") -> None:
@@ -71,6 +78,9 @@ class Vyntri:
         self.projection_ = None  # FKProjection or None (whitening="none")
         self.classifier_: Optional[AnalyticRidge] = None
         self.validation_accuracy_: Optional[float] = None
+        # Continual state (v0.2): sufficient statistics + per-class train counts
+        self._stats: Optional[SufficientStatistics] = None
+        self.sample_counts_: Optional[Dict[str, int]] = None
         self.metadata_: Dict[str, object] = {}
         self.history_: Dict[str, object] = {}
 
@@ -231,8 +241,14 @@ class Vyntri:
 
         # --- Store state ---------------------------------------------------
         self.classes_ = self.classifier_.classes_
+        # Class registry: stable per-name ids assigned at first sight (sorted at fit).
         self.class_to_idx_ = {name: i for i, name in enumerate(self.classes_)}
+        self._stats = SufficientStatistics.from_features(train_matrix.features, train_matrix.labels)
+        self.sample_counts_ = dict(self._stats.class_counts)
         resolved_config = cfg.copy(projection_dim=dim)
+        # Remember whether projection_dim was user-pinned (vs auto-resolved), so
+        # continual updates can grow the auto cap as classes arrive.
+        self.metadata_["projection_dim_pinned"] = cfg.projection_dim is not None
         self.metadata_ = {
             "dataset": str(Path(dataset).resolve()),
             "layout": layout.kind,
@@ -407,7 +423,15 @@ class Vyntri:
             lines.append(f"Classes: {len(self.classes_)} ({', '.join(map(str, self.classes_))})")
             lines.append(f"Feature dimension: {self.feature_dim_}")
             lines.append(f"Projection dimension: {self._effective_projection_dim()}")
-            lines.append(f"Validation accuracy: {self.validation_accuracy_:.1%}")
+            if self.validation_accuracy_ is not None:
+                lines.append(f"Validation accuracy: {self.validation_accuracy_:.1%}")
+            else:
+                lines.append("Validation accuracy: n/a (model updated since fit)")
+            if self.sample_counts_:
+                lines.append(
+                    "Training samples: "
+                    + ", ".join(f"{k}={v}" for k, v in sorted(self.sample_counts_.items()))
+                )
             timings = self.metadata_.get("timings", {})
             if timings:
                 lines.append(
@@ -428,6 +452,10 @@ class Vyntri:
             "classifier": self.classifier_.state_dict(),
             "validation_accuracy_": self.validation_accuracy_,
             "metadata": self.metadata_,
+            "sample_counts_": self.sample_counts_ or {},
+            "sufficient_statistics": (
+                None if self._stats is None else self._stats.to_dict()
+            ),
         }
         _save_artifact(state, path)
         self._state = "saved"
@@ -470,6 +498,9 @@ class Vyntri:
         model.classifier_ = AnalyticRidge().load_state_dict(artifact["classifier"])
         model.validation_accuracy_ = artifact.get("validation_accuracy_")
         model.metadata_ = dict(artifact.get("metadata", {}))
+        stats = artifact.get("sufficient_statistics")
+        model._stats = SufficientStatistics.from_dict(stats) if stats is not None else None
+        model.sample_counts_ = artifact.get("sample_counts_")
         return model
 
     def clear_cache(self) -> int:
@@ -477,13 +508,134 @@ class Vyntri:
         return FeatureCache(self.config.cache_dir).clear()
 
     # ------------------------------------------------------------------
-    # Placeholders for later versions (explicit, per §70)
+    # Continual learning (v0.2, Master spec §25-27, §49)
     # ------------------------------------------------------------------
-    def update(self, *args, **kwargs):
-        """Continual learning arrives in v0.2 (Master spec §49)."""
-        raise NotImplementedError(
-            "Vyntri 0.1 does not include continual learning (model.update). "
-            "It is planned for v0.2 with sufficient-statistics updates."
+    def update(self, dataset: str) -> UpdateResult:
+        """Add new training data (existing and/or new classes) analytically.
+
+        Maintains sufficient statistics (``X^T X``, per-class sums/counts) in
+        the raw feature space; the FK projection and the ridge classifier are
+        re-solved from those statistics, so the result matches a joint refit
+        over all data (V3 Stage 7: measured equivalence). Old raw features
+        are never retained. ``evaluate()`` never changes this state.
+
+        The fit-time validation split is not extended; to check the updated
+        model on held-out data use :meth:`evaluate`.
+        """
+        _require_fitted(self)
+        if self._stats is None:
+            raise ConfigurationError(
+                "This model has no sufficient statistics and cannot be updated. "
+                "Re-fit it with this version of Vyntri (model.fit) and try again."
+            )
+        t_total = time.perf_counter()
+        cfg = self._fitted_config()
+
+        layout = detect_layout(dataset)
+        ds = layout.train
+
+        # --- Extract new features (cached) --------------------------------
+        t_feat = time.perf_counter()
+        extractor = FeatureExtractor(
+            self.backbone_,
+            device=cfg.device,
+            input_size=cfg.input_size,
+            batch_size=cfg.batch_size,
+            num_workers=cfg.num_workers,
+            backbone_id=self.metadata_.get("backbone_id", ""),
+        )
+        cache = FeatureCache(cfg.cache_dir)
+        matrix, from_cache = self._extract(extractor, cache, ds, cfg)
+        extraction_s = time.perf_counter() - t_feat
+
+        classes_before = list(self.classes_)
+        new_classes = sorted(set(matrix.labels.tolist()) - set(classes_before))
+
+        # --- Accumulate statistics and refit projection --------------------
+        self._stats.add(matrix.features, matrix.labels)
+        t_proj = time.perf_counter()
+        if self.projection_ is not None:
+            # The projection cap must grow with the class count, exactly as a
+            # joint refit would: FK can keep at most C-1 discriminative
+            # directions, and the initial fit was capped for the smaller C.
+            # (If the user pinned projection_dim, that pin is respected.)
+            pinned = self.metadata_.get("projection_dim_pinned", False)
+            if pinned:
+                cap = cfg.projection_dim
+            else:
+                cap = min(128, self.feature_dim_, len(self._stats.classes) - 1)
+            self.projection_.projection_dim = max(1, int(cap))
+            self.projection_.fit_from_statistics(
+                self._stats.xtx,
+                self._stats.class_sums,
+                self._stats.class_counts,
+                self._stats.n,
+                dtype=matrix.features.dtype,
+            )
+        projection_s = time.perf_counter() - t_proj
+
+        # --- Refit classifier from statistics ------------------------------
+        t_adapt = time.perf_counter()
+        W = None if self.projection_ is None else self.projection_.W
+        mean = (
+            np.zeros(self.feature_dim_)
+            if self.projection_ is None
+            else self.projection_.mean_
+        )
+        gram = self._stats.projected_gram(W, mean)
+        sums = self._stats.projected_class_sums(W, mean)
+        self.classifier_ = AnalyticRidge(lambda_reg=cfg.regularization)
+        self.classifier_.fit_from_statistics(gram, sums, self._stats.classes.tolist())
+        adaptation_s = time.perf_counter() - t_adapt
+
+        # --- In-sample accuracy on the update batch ------------------------
+        pred = self.classifier_.predict(self._project(matrix.features))
+        in_sample = float(np.mean(pred == matrix.labels))
+
+        # --- Update class registry (stable ids, new classes get new ids) ---
+        next_id = (max(self.class_to_idx_.values()) + 1) if self.class_to_idx_ else 0
+        for c in new_classes:
+            self.class_to_idx_[c] = next_id
+            next_id += 1
+        self.classes_ = self.classifier_.classes_
+        self.sample_counts_ = dict(self._stats.class_counts)
+        # Fit-time validation accuracy is no longer meaningful after an update.
+        self.validation_accuracy_ = None
+
+        total_s = time.perf_counter() - t_total
+        update_record = {
+            "n_samples": int(matrix.n_samples),
+            "classes_added": new_classes,
+            "in_sample_accuracy": in_sample,
+            "cache": "hit" if from_cache else "miss",
+            "timings": {
+                "feature_extraction_s": round(extraction_s, 4),
+                "projection_s": round(projection_s, 4),
+                "adaptation_s": round(adaptation_s, 4),
+                "total_s": round(total_s, 4),
+            },
+        }
+        self.metadata_.setdefault("updates", []).append(update_record)
+        self.history_.setdefault("updates", []).append(update_record)
+        self._state = "updated"
+
+        print(
+            f"Vyntri update: +{matrix.n_samples} samples | "
+            f"classes {len(classes_before)} -> {len(self.classes_)}"
+            + (f" | new: {', '.join(new_classes)}" if new_classes else "")
+        )
+
+        per_class = {}
+        for c in matrix.labels:
+            per_class[str(c)] = per_class.get(str(c), 0) + 1
+        return UpdateResult(
+            classes_before=classes_before,
+            classes_after=list(self.classes_),
+            new_classes=new_classes,
+            n_samples=int(matrix.n_samples),
+            samples_per_class=per_class,
+            in_sample_accuracy=in_sample,
+            timings=update_record["timings"],
         )
 
     def fine_tune(self, *args, **kwargs):
@@ -496,6 +648,13 @@ class Vyntri:
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
+    def _fitted_config(self) -> Config:
+        """The resolved config the model was fitted with (authoritative)."""
+        saved = self.metadata_.get("config")
+        if isinstance(saved, dict):
+            return Config.from_dict(saved)
+        return self.config
+
     def _extract(self, extractor, cache, dataset: FolderDataset, cfg) -> tuple:
         """Extract features with caching. Returns ``(FeatureMatrix, from_cache)``."""
         key = cache_key(
