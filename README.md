@@ -399,6 +399,15 @@ operations: mutating `model.config` after `fit()` affects only the next
 `model.config.classify_changes(other)` reports which pipeline stages a
 config change would invalidate (`extraction` / `fit` / `safe`).
 
+## Documentation
+
+- **[API Reference](docs/api.md)** — every public method, parameter, return
+  type, example, and warning (spec §63).
+- **[Benchmark](benchmarks/README.md)** — protocol, fairness rules, and
+  how to run the §81 pipeline comparison.
+- **[Notebooks](notebooks/)** — classroom tutorials (first model, backbone
+  comparison, whitening comparison, continual update).
+
 ## Research foundation
 
 Vyntri's defaults and design are backed by the experiments in the separate
