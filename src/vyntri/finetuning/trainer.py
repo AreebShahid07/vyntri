@@ -49,11 +49,17 @@ def train_finetuned(
     lr: float = 1e-3,
     weight_decay: float = 1e-4,
     epochs: int = 3,
+    max_time_s: Optional[float] = None,
     device: Optional[torch.device] = None,
     seed: int = 42,
     progress: bool = True,
 ) -> Dict[str, object]:
     """Run the gradient loop; return the best-on-validation checkpoint.
+
+    ``max_time_s`` bounds the loop (research V3 41.1): training stops after
+    the current epoch once the budget is exceeded, keeping the best-on-
+    validation checkpoint seen so far. Used by the v0.6 escalation
+    scheduler's ``refine_last_layer`` rung.
 
     Returns a dict with ``best_val_acc``, ``history`` (per-epoch loss /
     val_acc / steps), ``n_steps``, ``best_state``, ``training_s`` and
@@ -84,6 +90,8 @@ def train_finetuned(
     # backbone block is trainable (last_block/full) it trains normally.
     backbone_trainable = any(p.requires_grad for p in model.backbone.parameters())
 
+    t_loop_start = time.perf_counter()
+    budget_hit = False
     for epoch in range(epochs):
         model.head.train()
         model.backbone.train(backbone_trainable)
@@ -121,6 +129,9 @@ def train_finetuned(
                 f"    [fine_tune] epoch {epoch + 1}/{epochs} "
                 f"loss={record['loss']:.4f} val_acc={val_acc:.4f} steps={n_steps}"
             )
+        if max_time_s is not None and time.perf_counter() - t_loop_start >= max_time_s:
+            budget_hit = True
+            break
 
     if best_state is not None:
         model.load_state_dict(best_state)
@@ -132,4 +143,6 @@ def train_finetuned(
         "best_state": best_state,
         "training_s": round(training_s, 4),
         "validation_s": round(validation_s, 4),
+        "budget_hit": budget_hit,
+        "epochs_run": len(history),
     }

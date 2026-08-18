@@ -82,6 +82,7 @@ from vyntri import Vyntri
 
 model = Vyntri()
 model.fit("./dataset")          # single folder -> deterministic 80/20 split
+model.fit("./dataset", target_accuracy=0.90)  # escalate until validation hits 90%
 result = model.evaluate("./test")
 print(result.accuracy, result.macro_f1, result.confusion_matrix)
 
@@ -130,6 +131,7 @@ re-allocates boundaries as classes arrive. Memory note: the statistics are
 | Continual | `update()` via sufficient statistics; stable class registry; sequential == joint (measured) |
 | Config (v0.3) | validated advanced controls (whitening/shrinkage/alpha/regularization/projection_dim/dtype/seed/device/cache), `describe()`, JSON export/import, interaction notes, non-default `repr` |
 | Fine-tuning (v0.5) | optional `fine_tune()` — linear head / last block / full backbone, validation-based checkpoint selection, full training metadata; kept separate from the analytic path |
+| Scheduling (v0.6) | `fit(target_accuracy=..., max_time_seconds=...)` — deterministic escalation ladder (ridge → FK → limited refinement), validation-only selection, refit on train+val, full per-decision log |
 | Reproducibility | `seed`, resolved config stored with the fitted model |
 
 ## Roadmap
@@ -188,6 +190,45 @@ enough gradient steps to converge (more than 3 epochs on small datasets),
 and on reduced-sample data the analytic path is typically both faster and
 more accurate (V3 head-to-head). Analytic `update()` is unavailable after
 `fine_tune()` until you re-`fit()`.
+
+## Target accuracy & time budget (v0.6)
+
+```python
+model.fit("./dataset", target_accuracy=0.90)  # stop when validation hits 90%
+model.fit("./dataset", max_time_seconds=120)  # spend at most 2 minutes adapting
+model.fit("./dataset", target_accuracy=0.90, max_time_seconds=120)
+```
+
+When either is given, a deterministic escalation scheduler runs a cheap-
+methods-first ladder — **ridge** on raw frozen features → the **configured
+analytic pipeline** (FK + shrinkage + ridge) → **limited head-only gradient
+refinement** — validating each stage on the validation split and stopping as
+soon as the target is met or the budget expires:
+
+```
+Target accuracy: 0.900
+Ladder: ridge -> fk -> refine_last_layer
+Best stage: fk (validation 88.4%) | target not reached
+  - ridge: validation 82.1% in 0.20s
+  - fk: validation 88.4% in 0.42s
+  - refine_last_layer: validation 91.0% in 18.3s
+```
+
+Every decision is recorded in `model.metadata_["schedule"]` (per-stage
+accuracy, cost, elapsed time, and the reason for each choice), so the run is
+explainable. Semantics, following the V3 Phase 7 evidence:
+
+- **Selection is validation-only** — the final test set is never used during
+  fitting. The selected analytic configuration is then **refit on train +
+  validation** (V3 41.2) so the model uses all data that did not participate
+  in selection.
+- **`max_time_seconds` budgets the adaptation ladder only** (V3 41.1): it
+  starts after feature extraction, which is cached and reported separately.
+  The cheapest analytic stage always runs, so a fitted model is always
+  produced; remaining stages are deterministically skipped.
+- The refinement rung uses the same V3 Stage 9 protocol as `fine_tune()`
+  (head-only, Adam lr=1e-3, 3 epochs) and stops early once the remaining
+  budget is spent, keeping the best-on-validation checkpoint.
 
 ## Configuration
 
@@ -256,6 +297,12 @@ zero-cost proxies) intentionally stay in the research repository.
 
 ## Release notes
 
+- **v0.6** — target accuracy & time budget: `fit(target_accuracy=...,
+  max_time_seconds=...)` runs a deterministic escalation ladder (ridge →
+  configured analytic pipeline → limited head-only refinement) with
+  validation-only selection, refit of the analytic winner on train+val, a
+  budget that gates escalation (never the first stage), and a full
+  per-decision log in `model.metadata_["schedule"]`.
 - **v0.5** — optional gradient fine-tuning (`fine_tune`): architecture-aware
   scopes (linear head / last block / full backbone), Adam protocol from V3
   Stage 9, validation-based checkpoint selection, full training metadata,

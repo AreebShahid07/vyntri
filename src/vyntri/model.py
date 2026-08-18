@@ -54,6 +54,7 @@ from .results import (
 )
 from .serialization import load_model as _load_artifact
 from .serialization import save_model as _save_artifact
+from .scheduling import EscalationScheduler, build_ladder
 
 _FITTED_STATES = ("fitted", "updated", "fine_tuned", "saved", "loaded")
 
@@ -164,15 +165,51 @@ class Vyntri:
     # ------------------------------------------------------------------
     # Fit
     # ------------------------------------------------------------------
-    def fit(self, dataset: str) -> "Vyntri":
+    def fit(
+        self,
+        dataset: str,
+        *,
+        target_accuracy: Optional[float] = None,
+        max_time_seconds: Optional[float] = None,
+        progress: bool = True,
+    ) -> "Vyntri":
         """Adapt to a folder-per-class dataset (Master spec §19).
 
         Steps: validate dataset -> resolve split -> load backbone -> extract
         frozen features (cached) -> fit projection -> apply shrinkage -> fit
-        analytic classifier -> validate -> store state. No gradient training.
+        analytic classifier -> validate -> store state. No gradient training
+        unless the escalation scheduler's refinement rung runs.
+
+        Target / time-budget mode (v0.6, Master spec §29-30): when
+        ``target_accuracy`` and/or ``max_time_seconds`` are given, a
+        deterministic escalation scheduler runs a cheap-methods-first ladder
+        (ridge -> configured analytic pipeline -> limited head-only gradient
+        refinement), validating each stage on the validation split and
+        stopping as soon as the target is met or the budget expires. Every
+        decision is recorded in ``model.metadata_["schedule"]``.
+
+        - ``target_accuracy``: stop as soon as a stage reaches this
+          validation accuracy. Must be in ``(0, 1]``.
+        - ``max_time_seconds``: budget for the adaptation/refinement ladder
+          (V3 41.1). It starts after feature extraction, which is cached and
+          reported separately; the cheapest analytic stage always runs so a
+          fitted model is always produced. Must be ``> 0``.
+
+        The final test set is never used during fitting; the selected
+        analytic configuration is refit on train + validation (V3 41.2).
         """
         t_total = time.perf_counter()
         cfg = self.config
+
+        if target_accuracy is not None and not (0.0 < target_accuracy <= 1.0):
+            raise ConfigurationError(
+                f"target_accuracy must be in (0, 1], got {target_accuracy}."
+            )
+        if max_time_seconds is not None and max_time_seconds <= 0:
+            raise ConfigurationError(
+                f"max_time_seconds must be > 0, got {max_time_seconds}."
+            )
+        scheduled = target_accuracy is not None or max_time_seconds is not None
 
         layout = detect_layout(dataset)
         if layout.kind == "explicit":
@@ -209,6 +246,10 @@ class Vyntri:
         if layout.kind == "explicit":
             train_matrix, train_hit = self._extract(extractor, cache, train_ds, cfg)
             val_matrix, val_hit = self._extract(extractor, cache, val_ds, cfg)
+            img_train, img_val = train_ds, val_ds
+            # The scheduler's refinement rung needs the same preprocessing.
+            if img_train.transform is None:
+                img_train.transform = get_transform(cfg.input_size)
         else:
             full_matrix, full_hit = self._extract(extractor, cache, train_ds, cfg)
             train_idx, val_idx = stratified_split(
@@ -220,7 +261,31 @@ class Vyntri:
             train_matrix = self._slice_matrix(full_matrix, train_idx)
             val_matrix = self._slice_matrix(full_matrix, val_idx)
             train_hit = val_hit = full_hit
+            full_ds = layout.train
+            if full_ds.transform is None:
+                full_ds.transform = get_transform(cfg.input_size)
+            img_train = Subset(full_ds, train_idx)
+            img_val = Subset(full_ds, val_idx)
         feature_extraction_s = time.perf_counter() - t_feat
+
+        if scheduled:
+            return self._fit_scheduled(
+                train_matrix,
+                val_matrix,
+                img_train,
+                img_val,
+                cfg,
+                layout,
+                backbone_id,
+                train_hit,
+                dataset=dataset,
+                train_ds=train_ds,
+                target_accuracy=target_accuracy,
+                max_time_seconds=max_time_seconds,
+                t_total=t_total,
+                feature_extraction_s=feature_extraction_s,
+                progress=progress,
+            )
 
         # --- Fit projection ----------------------------------------------
         t_proj = time.perf_counter()
@@ -290,6 +355,282 @@ class Vyntri:
         self._state = "fitted"
         self._print_fit_summary(train_matrix, train_hit, time.perf_counter() - t_total)
         return self
+
+    # ------------------------------------------------------------------
+    # Target / time-budget fit (v0.6, Master spec §29-30)
+    # ------------------------------------------------------------------
+    def _fit_scheduled(
+        self,
+        train_matrix,
+        val_matrix,
+        img_train,
+        img_val,
+        cfg,
+        layout,
+        backbone_id,
+        train_hit,
+        *,
+        dataset,
+        train_ds,
+        target_accuracy,
+        max_time_seconds,
+        t_total,
+        feature_extraction_s,
+        progress,
+    ) -> "Vyntri":
+        """Run the escalation ladder, then install the winner's state.
+
+        Selection is validation-only; the final test set is never touched
+        (V3 41.2). The analytic winner is refit on train + validation before
+        being installed; the refinement winner is a budget-aware fine-tuned
+        model. Every decision is recorded in ``metadata_["schedule"]``.
+        """
+        n_classes = len(train_matrix.class_names)
+        ladder_t0 = time.perf_counter()
+        scheduler = EscalationScheduler(
+            target_accuracy=target_accuracy,
+            max_time_s=max_time_seconds,
+            seed=cfg.seed,
+            ladder=build_ladder(cfg.whitening),
+        )
+        artifacts: Dict[str, dict] = {}
+        while True:
+            stage = scheduler.propose()
+            if stage is None:
+                break
+            acc, fit_s, artifact = self._execute_schedule_stage(
+                stage, train_matrix, val_matrix, img_train, img_val, cfg, n_classes, scheduler
+            )
+            artifacts[stage] = artifact
+            scheduler.observe(stage, acc, fit_s)
+        ladder_s = time.perf_counter() - ladder_t0
+        schedule = scheduler.finish(ladder_s)
+
+        winner = schedule.best_name
+        if winner == "refine_last_layer":
+            record = self._install_refine_winner(
+                artifacts["refine_last_layer"], cfg, train_matrix, img_train, img_val
+            )
+            self.metadata_["finetune"] = record
+            self.history_["fine_tune"] = dict(record)
+            self._state = "fine_tuned"
+        else:
+            self._install_analytic_winner(winner, train_matrix, val_matrix, cfg, schedule)
+            self._state = "fitted"
+
+        dim = cfg._resolved_projection_dim(self.feature_dim_, n_classes)
+        resolved_config = cfg.copy(projection_dim=dim)
+        total_s = time.perf_counter() - t_total
+        self.metadata_ = {
+            "dataset": str(Path(dataset).resolve()),
+            "layout": layout.kind,
+            "n_train": int(train_matrix.n_samples),
+            "n_val": int(val_matrix.n_samples),
+            "feature_dim": self.feature_dim_,
+            "feature_cache": "hit" if train_hit else "miss",
+            "backbone_id": backbone_id,
+            "dataset_identity": train_ds.identity,
+            "split_seed": cfg.seed,
+            "val_fraction": cfg.val_fraction,
+            "config": resolved_config.to_dict(),
+            "schedule": schedule.to_dict(),
+            # Remember whether projection_dim was user-pinned, so continual
+            # updates can grow the auto cap as classes arrive.
+            "projection_dim_pinned": cfg.projection_dim is not None,
+            "timings": {
+                "feature_extraction_s": round(feature_extraction_s, 4),
+                "scheduling_s": round(ladder_s, 4),
+                "refit_s": round(schedule.refit_s, 4),
+                "total_s": round(total_s, 4),
+            },
+        }
+        self.history_["fit"] = {
+            "validation_accuracy": self.validation_accuracy_,
+            "timings": self.metadata_["timings"],
+            "cache": self.metadata_["feature_cache"],
+            "schedule": schedule.to_dict(),
+        }
+
+        if progress:
+            self._print_schedule_summary(
+                train_matrix, val_matrix, train_hit, target_accuracy, scheduler, schedule, cfg, total_s
+            )
+        return self
+
+    def _execute_schedule_stage(
+        self, stage, train_matrix, val_matrix, img_train, img_val, cfg, n_classes, scheduler
+    ):
+        """Run one ladder rung on the given train/val splits.
+
+        Returns ``(validation_accuracy, fit_s, artifact)``; ``artifact``
+        carries the fitted components for the winner-install step.
+        """
+        t0 = time.perf_counter()
+        if stage == "ridge":
+            proj, clf = self._fit_analytic(
+                train_matrix.features, train_matrix.labels, cfg, whitening="none"
+            )
+            acc = self._val_accuracy(proj, clf, val_matrix.features, val_matrix.labels)
+            return acc, time.perf_counter() - t0, {"kind": "analytic"}
+        if stage == "fk":
+            dim = cfg._resolved_projection_dim(self.feature_dim_, n_classes)
+            proj, clf = self._fit_analytic(
+                train_matrix.features,
+                train_matrix.labels,
+                cfg,
+                whitening=cfg.whitening,
+                projection_dim=dim,
+            )
+            acc = self._val_accuracy(proj, clf, val_matrix.features, val_matrix.labels)
+            return acc, time.perf_counter() - t0, {"kind": "analytic"}
+        if stage == "refine_last_layer":
+            # Limited gradient refinement (V3 Stage 9 protocol: Adam, lr=1e-3,
+            # wd=1e-4, 3 epochs, head-only), budget-aware: training stops
+            # after the current epoch once the remaining ladder budget is
+            # spent, keeping the best-on-validation checkpoint.
+            finetuned, _unfrozen, n_trainable = build_finetuned_model(
+                self.backbone_, self.feature_dim_, n_classes, "last_layer"
+            )
+            class_pos = {str(c): i for i, c in enumerate(train_matrix.class_names)}
+
+            def _class_index(names):
+                return np.asarray([class_pos[str(c)] for c in names], dtype=np.int64)
+
+            train_loader = DataLoader(
+                img_train, batch_size=cfg.batch_size, shuffle=True, num_workers=0, drop_last=False
+            )
+            val_loader = DataLoader(
+                img_val, batch_size=cfg.batch_size, shuffle=False, num_workers=0
+            )
+            out = train_finetuned(
+                finetuned,
+                train_loader,
+                val_loader,
+                _class_index,
+                lr=1e-3,
+                weight_decay=1e-4,
+                epochs=3,
+                max_time_s=scheduler.remaining_time(),
+                device=self._device(cfg.device),
+                seed=cfg.seed,
+                progress=False,
+            )
+            acc = out["best_val_acc"]
+            artifact = {"kind": "refine", "model": finetuned, "out": out, "n_trainable": n_trainable}
+            return acc, time.perf_counter() - t0, artifact
+        raise ValueError(f"Unknown schedule stage {stage!r}.")
+
+    def _install_analytic_winner(self, winner, train_matrix, val_matrix, cfg, schedule) -> None:
+        """V3 41.2: refit the selected analytic configuration on train + val
+        and install state. ``validation_accuracy_`` keeps the pre-refit
+        selection accuracy; the refit's validation score is recorded on the
+        schedule for transparency (never used for selection)."""
+        n_classes = len(train_matrix.class_names)
+        dim = cfg._resolved_projection_dim(self.feature_dim_, n_classes)
+        whitening = cfg.whitening if winner == "fk" else "none"
+        all_features = np.concatenate([train_matrix.features, val_matrix.features], axis=0)
+        all_labels = np.concatenate([train_matrix.labels, val_matrix.labels], axis=0)
+        t_refit = time.perf_counter()
+        proj, clf = self._fit_analytic(
+            all_features, all_labels, cfg, whitening=whitening, projection_dim=dim
+        )
+        schedule.refit_s = round(time.perf_counter() - t_refit, 4)
+        schedule.refit_val_acc = self._val_accuracy(
+            proj, clf, val_matrix.features, val_matrix.labels
+        )
+        self.projection_ = proj
+        self.classifier_ = clf
+        self.classes_ = clf.classes_
+        self.class_to_idx_ = {name: i for i, name in enumerate(self.classes_)}
+        self._stats = SufficientStatistics.from_features(all_features, all_labels)
+        self.sample_counts_ = dict(self._stats.class_counts)
+        self.validation_accuracy_ = schedule.best_accuracy
+
+    def _install_refine_winner(self, artifact, cfg, train_matrix, img_train, img_val) -> dict:
+        """Install the budget-aware fine-tuned model (same state transition
+        as :meth:`fine_tune`). Returns the metadata record."""
+        finetuned = artifact["model"]
+        out = artifact["out"]
+        self.finetuned_model_ = finetuned
+        self.projection_ = None
+        self.classifier_ = None
+        self._stats = None
+        self.sample_counts_ = None
+        self.validation_accuracy_ = None
+        self.classes_ = np.asarray(train_matrix.class_names)
+        self.class_to_idx_ = {name: i for i, name in enumerate(self.classes_)}
+        return {
+            "scope": "last_layer",
+            "epochs": 3,
+            "epochs_run": int(out["epochs_run"]),
+            "budget_hit": bool(out["budget_hit"]),
+            "optimizer": "Adam",
+            "lr": 1e-3,
+            "weight_decay": 1e-4,
+            "n_steps": int(out["n_steps"]),
+            "n_trainable": int(artifact["n_trainable"]),
+            "n_train": int(len(img_train)),
+            "n_val": int(len(img_val)),
+            "best_val_acc": float(out["best_val_acc"]),
+            "timings": {
+                "training_s": out["training_s"],
+                "validation_s": out["validation_s"],
+            },
+        }
+
+    def _print_schedule_summary(
+        self, train_matrix, val_matrix, train_hit, target_accuracy, scheduler, schedule, cfg, total_s
+    ) -> None:
+        print("Vyntri")
+        print(f"Dataset: {self.metadata_['dataset']}")
+        print(f"Classes: {len(self.classes_)}")
+        print(f"Images (train/val): {train_matrix.n_samples} / {val_matrix.n_samples}")
+        print(f"Backbone: {self.backbone_name_}")
+        print(f"Features: {self.feature_dim_}")
+        print(f"Feature cache: {'HIT' if train_hit else 'MISS'}")
+        print(f"Target accuracy: {target_accuracy}")
+        print(f"Ladder: {' -> '.join(scheduler.ladder)}")
+        best = (
+            f"{schedule.best_accuracy:.1%}" if schedule.best_accuracy >= 0 else "n/a"
+        )
+        print(
+            f"Best stage: {schedule.best_name} (validation {best})"
+            + (" | TARGET REACHED" if schedule.target_reached else " | target not reached")
+        )
+        for s in schedule.stages:
+            if s.skipped:
+                print(f"  - {s.name}: skipped ({s.skipped})")
+            else:
+                print(f"  - {s.name}: validation {s.accuracy:.1%} in {s.fit_s:.2f}s")
+        if self.finetuned_model_ is not None:
+            print("Classifier: fine-tuned head (last_layer)")
+        else:
+            print(f"Classifier: Analytic Ridge (lambda={cfg.regularization})")
+        print(f"Total time: {total_s:.1f} s")
+
+    def _fit_analytic(self, features, labels, cfg, *, whitening, projection_dim=None, regularization=None):
+        """Fit projection + analytic ridge on ``features`` (shared by the
+        plain and scheduled fit paths). Returns ``(projection, classifier)``."""
+        proj = make_projection(
+            whitening=whitening,
+            projection_dim=projection_dim if projection_dim is not None else self.feature_dim_,
+            floor_ratio=cfg.floor_ratio,
+            eigenvalue_floor=cfg.eigenvalue_floor,
+            shrinkage=cfg.shrinkage,
+            shrinkage_alpha=cfg.shrinkage_alpha,
+        )
+        if proj is not None:
+            proj.fit(features, labels)
+        X = proj.transform(features) if proj is not None else np.asarray(features)
+        clf = AnalyticRidge(
+            lambda_reg=regularization if regularization is not None else cfg.regularization
+        )
+        clf.fit(X, labels)
+        return proj, clf
+
+    def _val_accuracy(self, proj, clf, features, labels) -> float:
+        X = proj.transform(features) if proj is not None else np.asarray(features)
+        return float(np.mean(clf.predict(X) == labels))
 
     # ------------------------------------------------------------------
     # Evaluation (observational only)
@@ -460,6 +801,14 @@ class Vyntri:
                         "Training samples: "
                         + ", ".join(f"{k}={v}" for k, v in sorted(self.sample_counts_.items()))
                     )
+            schedule = self.metadata_.get("schedule")
+            if schedule:
+                target = schedule.get("target_accuracy")
+                lines.append(
+                    f"Scheduled fit: target={target}, best stage="
+                    f"{schedule.get('best_name')} ({schedule.get('best_accuracy'):.1%}), "
+                    f"target reached={schedule.get('target_reached')}"
+                )
             timings = self.metadata_.get("timings", {})
             if timings:
                 lines.append(
