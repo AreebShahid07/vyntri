@@ -27,3 +27,5 @@ Thumbs.db
 notebooks/*_data/
 notebooks/*.vyntri
 notebooks/predictions.csv
+benchmark_data/
+benchmark_results.json

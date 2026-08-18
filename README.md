@@ -136,6 +136,7 @@ re-allocates boundaries as classes arrive. Memory note: the statistics are
 | Selection (v0.7) | `backbone="auto"` — LogME scoring + top-k analytic validation (research-validated), validation-only selection, `select_backbone()` returns a `SelectionResult` |
 | Advanced (v0.8) | `whitening="slce"` (supervised centroid-encoder projection) and `shrinkage="ledoit_wolf"` (data-estimated intensity) — faithful ports with attribution, resource estimates, clear statistics-only-update errors |
 | Notebooks (v0.9) | `notebooks/` classroom tutorials — first model, backbone comparison, whitening comparison, continual update — ready for a teaching setting, structurally tested |
+| Benchmark (v1.0) | `benchmarks/` pipeline comparison: Vyntri default vs frozen-feature ridge vs fine-tuning — same split/backbone/hardware, per-phase timing, cache accounting |
 | Reproducibility | `seed`, resolved config stored with the fitted model |
 
 ## Roadmap
@@ -318,6 +319,44 @@ Both are advanced controls with honest limits:
 Both are exposed through the low-level components namespace too
 (`FKProjection`, `SLCEProjection`, `AnalyticRidge`).
 
+## Benchmark (v1.0)
+
+`benchmarks/benchmark_pipeline.py` compares the default analytic pipeline
+against two baselines — a frozen-feature ridge and conventional fine-tuning
+— on the **same** data, split, backbone, pretrained weights, and hardware
+(spec §81, §47, §68):
+
+| Method | What | Cache |
+|---|---|---|
+| Vyntri default (cold) | full `fit()` with a cleared feature cache | MISS |
+| Vyntri default (warm) | same fit, warm cache — adaptation-only | HIT |
+| Frozen-feature ridge | NumPy closed-form ridge on raw frozen features | HIT (shared) |
+| Fine-tune (last_layer) | Adam head, validation checkpoint, same split | n/a (gradient loop) |
+
+Reported numbers on Oxford-IIIT Pets (37 classes × 100 images,
+MobileNetV3-Small, CPU):
+
+```
+method                     acc    macroF1   extract  adapt/train   total(E2E)
+Vyntri default (cold)    0.8274   0.8281     97.0s       1.5s      125.0s  [cache MISS]
+Vyntri default (warm)    0.8274   0.8281      0.1s       1.4s        3.8s  [cache HIT]
+Frozen-feature ridge     0.8383   0.8375      0.0s       0.3s        0.3s  [cache HIT, shared]
+Fine-tune (last_layer)   0.7948   0.7934      0.0s      81.2s      115.8s  [gradient loop]
+```
+
+The key insight: analytic adaptation is **~30x faster** than fine-tuning
+on the same data (warm run vs fine-tune), while matching or exceeding its
+accuracy on this dataset. The accuracy/speed trade-off is honest — Vyntri
+seeks a better computation trade-off, not guaranteed maximum accuracy (§82).
+
+Run the benchmark:
+
+```bash
+python benchmarks/benchmark_pipeline.py --dataset folder --dataset-dir /path/to/data
+python benchmarks/benchmark_pipeline.py --dataset synthetic            # offline smoke
+python benchmarks/benchmark_pipeline.py --dataset cifar10 --limit 200  # needs internet
+```
+
 ## Configuration
 
 All defaults are documented with provenance:
@@ -385,6 +424,11 @@ zero-cost proxies) intentionally stay in the research repository.
 
 ## Release notes
 
+- **v1.0** — stable public library: the spec §88 release gate passes
+  (clean install, full user-flow smoke against the installed wheel, 170
+  tests, `twine check`, attribution verified, corruption handled with clear
+  errors, `benchmarks/` pipeline comparison on real data). See
+  `benchmarks/README.md` for the accounting protocol.
 - **v0.9** — classroom notebooks: four executable tutorials under
   `notebooks/` covering the spec §60 teaching arc — first model,
   backbone comparison, whitening comparison, continual update — plus a
