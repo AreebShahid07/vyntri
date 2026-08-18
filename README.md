@@ -83,6 +83,7 @@ from vyntri import Vyntri
 model = Vyntri()
 model.fit("./dataset")          # single folder -> deterministic 80/20 split
 model.fit("./dataset", target_accuracy=0.90)  # escalate until validation hits 90%
+Vyntri(backbone="auto").fit("./dataset")     # auto-select the backbone (v0.7)
 result = model.evaluate("./test")
 print(result.accuracy, result.macro_f1, result.confusion_matrix)
 
@@ -132,6 +133,7 @@ re-allocates boundaries as classes arrive. Memory note: the statistics are
 | Config (v0.3) | validated advanced controls (whitening/shrinkage/alpha/regularization/projection_dim/dtype/seed/device/cache), `describe()`, JSON export/import, interaction notes, non-default `repr` |
 | Fine-tuning (v0.5) | optional `fine_tune()` — linear head / last block / full backbone, validation-based checkpoint selection, full training metadata; kept separate from the analytic path |
 | Scheduling (v0.6) | `fit(target_accuracy=..., max_time_seconds=...)` — deterministic escalation ladder (ridge → FK → limited refinement), validation-only selection, refit on train+val, full per-decision log |
+| Selection (v0.7) | `backbone="auto"` — LogME scoring + top-k analytic validation (research-validated), validation-only selection, `select_backbone()` returns a `SelectionResult` |
 | Reproducibility | `seed`, resolved config stored with the fitted model |
 
 ## Roadmap
@@ -156,6 +158,50 @@ replaced with an identity). Switch with `Vyntri(backbone="resnet18")` or
 `Vyntri(backbone="resnet50")`. The registry validates names at construction
 and embeds the exact pretrained weights in the feature-cache key, so
 switching backbones never reuses another backbone's cached features.
+
+## Backbone auto-selection (v0.7)
+
+```python
+model = Vyntri(backbone="auto")
+model.fit("./dataset")   # scores candidates, validates the top-2, fits the winner
+```
+
+`backbone="auto"` resolves to a concrete backbone at fit time (Master spec
+§12, §54):
+
+1. **Score** every registered backbone cheaply — LogME transferability
+   (You et al., ICML 2021) on frozen features, using the deterministic train
+   split.
+2. **Rank** candidates by score.
+3. **Validate the top-2** with the configured analytic pipeline on the
+   validation split.
+4. **Select** the best validation performer (ties break toward the cheaper
+   backbone — the CPU classroom priority).
+5. **Freeze + refit**: the winner is fit as a normal model and refit on
+   train + validation (V3 41.2). The final test set is never inspected.
+
+The choice is logged — every candidate's score, the ranked order, the
+validated top-k with accuracies, and the winner are recorded in
+`model.metadata_["selection"]` (and `model.selection_result_`), and printed
+at fit:
+
+```
+Backbone: auto -> resnet18 (selected)
+Selection (LogME): resnet50=0.73, resnet18=0.68, mobilenet_v3_small=0.52
+Validated (top-k): resnet50=88.4%, resnet18=88.4%
+```
+
+Why LogME: the V3 Stage-6 selection benchmark measured ranking quality
+(Spearman, top-1 selection accuracy, regret vs the oracle backbone) for
+LogME / H-score / LEEP / NLEEP / PACTran across five datasets. LogME picked
+the oracle backbone in 4/5 datasets with zero regret; LEEP was unreliable
+(1/5) and is not exposed. Advanced users can run selection standalone:
+`result = model.select_backbone("./dataset")` returns a `SelectionResult`
+without fitting.
+
+Cost note: `auto` extracts features for every candidate once (cached), so
+the first run costs more than a fixed-backbone fit; repeat fits reuse the
+cache and pay only the (cheap) scoring and top-k validation.
 
 ## Fine-tuning (v0.5)
 
@@ -297,6 +343,13 @@ zero-cost proxies) intentionally stay in the research repository.
 
 ## Release notes
 
+- **v0.7** — backbone auto-selection: `Vyntri(backbone="auto")` scores every
+  registered backbone with LogME (research-validated, V3 Stage 6), validates
+  the top-k with the configured analytic pipeline on the validation split,
+  selects the winner validation-only (ties toward the cheaper backbone),
+  and refits it on train+val. `select_backbone()` returns a `SelectionResult`
+  in advanced mode; the full choice log is stored in
+  `model.metadata_["selection"]`.
 - **v0.6** — target accuracy & time budget: `fit(target_accuracy=...,
   max_time_seconds=...)` runs a deterministic escalation ladder (ridge →
   configured analytic pipeline → limited head-only refinement) with

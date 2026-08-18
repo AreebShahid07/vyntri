@@ -49,14 +49,20 @@ _PARAM_META: Dict[str, Dict[str, Any]] = {
     "backbone": {
         "type": "str",
         "default": "mobilenet_v3_small",
-        "valid_values": "registry names (v0.4: 'mobilenet_v3_small', 'resnet18', 'resnet50')",
-        "description": "Backbone name from the registry. All backbones share the "
-        "same ImageNet preprocessing; feature endpoints are 576-d "
-        "(MobileNetV3-Small), 512-d (ResNet18), and 2048-d (ResNet50).",
-        "example": "resnet50",
-        "cache_implications": "Changes backbone identity in cache key.",
+        "valid_values": "registry names (v0.4: 'mobilenet_v3_small', 'resnet18', 'resnet50') or 'auto' (v0.7)",
+        "description": "Backbone name from the registry, or 'auto' to select it at "
+        "fit time: candidates are scored cheaply (LogME), the top-k are "
+        "validated with the configured analytic pipeline on the validation "
+        "split, and the winner is selected validation-only (test never "
+        "touched). All backbones share the same ImageNet preprocessing; "
+        "feature endpoints are 576-d (MobileNetV3-Small), 512-d (ResNet18), "
+        "and 2048-d (ResNet50).",
+        "example": "auto",
+        "cache_implications": "Changes backbone identity in cache key; 'auto' "
+        "extracts every candidate once (cached), so repeat fits are cheap.",
         "interaction": "Determines feature_dim and parameter count. Larger "
-        "backbones are slower to extract on CPU but higher capacity.",
+        "backbones are slower to extract on CPU but higher capacity. 'auto' "
+        "costs one extraction per candidate on the first run.",
     },
     "whitening": {
         "type": "str",
@@ -226,8 +232,12 @@ class Config:
 
     # Layer 3 controls ---------------------------------------------------
     backbone: str = "mobilenet_v3_small"
-    """Backbone name from the registry. v0.4: ``"mobilenet_v3_small"``
-    (default, 576-d), ``"resnet18"`` (512-d), or ``"resnet50"`` (2048-d)."""
+    """Backbone name from the registry, or ``"auto"`` (v0.7) to select it at
+    fit time. v0.4: ``"mobilenet_v3_small"`` (default, 576-d),
+    ``"resnet18"`` (512-d), or ``"resnet50"`` (2048-d). "auto" scores all
+    candidates cheaply (LogME), validates the top-k with the configured
+    analytic pipeline on the validation split, and selects the winner
+    (validation-only; the test split is never used)."""
 
     whitening: str = "fk"
     """Feature whitening: ``"fk"`` (discriminative FK whitening) or
@@ -307,10 +317,10 @@ class Config:
     # ------------------------------------------------------------------
     def validate(self) -> None:
         """Raise :class:`ConfigurationError` on any invalid value."""
-        if self.backbone not in available_backbones():
+        if self.backbone != "auto" and self.backbone not in available_backbones():
             raise ConfigurationError(
                 f"Invalid backbone {self.backbone!r}. Available backbones: "
-                f"{available_backbones()}. New backbones arrive in v0.4."
+                f"{available_backbones()}, or 'auto' (v0.7) to select at fit time."
             )
         if self.whitening not in VALID_WHITENING:
             raise ConfigurationError(

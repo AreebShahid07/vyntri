@@ -29,7 +29,13 @@ from PIL import Image
 from torch.utils.data import DataLoader, Subset
 
 from .adaptation import AnalyticRidge, make_projection
-from .backbones import backbone_identity, backbone_info, get_backbone, get_transform
+from .backbones import (
+    available_backbones,
+    backbone_identity,
+    backbone_info,
+    get_backbone,
+    get_transform,
+)
 from .config import Config
 from .data import DatasetLayout, FolderDataset, detect_layout, stratified_split
 from .exceptions import (
@@ -52,6 +58,7 @@ from .results import (
     PredictionResult,
     UpdateResult,
 )
+from .selection import BackboneSelector, SelectionResult
 from .serialization import load_model as _load_artifact
 from .serialization import save_model as _save_artifact
 from .scheduling import EscalationScheduler, build_ladder
@@ -90,6 +97,8 @@ class Vyntri:
         self.classifier_: Optional[AnalyticRidge] = None
         self.finetuned_model_: Optional[FineTunedModel] = None
         self.validation_accuracy_: Optional[float] = None
+        # Backbone auto-selection result (v0.7, "backbone='auto'").
+        self.selection_result_: Optional[SelectionResult] = None
         # Continual state (v0.2): sufficient statistics + per-class train counts
         self._stats: Optional[SufficientStatistics] = None
         self.sample_counts_: Optional[Dict[str, int]] = None
@@ -163,6 +172,65 @@ class Vyntri:
         )
 
     # ------------------------------------------------------------------
+    # Backbone auto-selection (v0.7, Master spec §12, §54)
+    # ------------------------------------------------------------------
+    def select_backbone(self, dataset: str, top_k: int = 2) -> SelectionResult:
+        """Score, rank, and select a backbone for ``dataset`` (advanced mode).
+
+        Candidates are all registered backbones. Each is scored cheaply with
+        LogME on frozen features (cached), the top-k are validated with the
+        configured analytic pipeline on the validation split, and the winner
+        is selected validation-only -- the final test split is never
+        inspected. Does not fit the model: use ``Vyntri(backbone="auto")``
+        with :meth:`fit` to select and fit in one call.
+        """
+        return self._select_backbone(dataset, self.config, top_k=top_k)
+
+    def _select_backbone(self, dataset, cfg, top_k: int = 2) -> SelectionResult:
+        """Extract frozen features per candidate (cached) and run the
+        selector. The split is deterministic (same seed/fractions as fit)."""
+        layout = detect_layout(dataset)
+        candidates = available_backbones()
+        entries: Dict[str, tuple] = {}
+        for name in candidates:
+            backbone, _feature_dim = get_backbone(name)
+            extractor = FeatureExtractor(
+                backbone,
+                device=cfg.device,
+                input_size=cfg.input_size,
+                batch_size=cfg.batch_size,
+                num_workers=cfg.num_workers,
+                backbone_id=backbone_identity(name),
+            )
+            cache = FeatureCache(cfg.cache_dir)
+            if layout.kind == "explicit":
+                if layout.val is None:
+                    raise DatasetError(
+                        f"Explicit split in {dataset} has no val/ folder. Provide val/ or use "
+                        "a single folder-per-class layout and let Vyntri split it."
+                    )
+                train_matrix, _ = self._extract(extractor, cache, layout.train, cfg)
+                val_matrix, _ = self._extract(extractor, cache, layout.val, cfg)
+            else:
+                full_matrix, _ = self._extract(extractor, cache, layout.train, cfg)
+                train_idx, val_idx = stratified_split(
+                    full_matrix.sample_ids,
+                    full_matrix.labels,
+                    fractions=(1.0 - cfg.val_fraction, cfg.val_fraction),
+                    seed=cfg.seed,
+                )
+                train_matrix = self._slice_matrix(full_matrix, train_idx)
+                val_matrix = self._slice_matrix(full_matrix, val_idx)
+            entries[name] = (
+                train_matrix.features,
+                train_matrix.labels,
+                val_matrix.features,
+                val_matrix.labels,
+            )
+        selector = BackboneSelector(cfg, top_k=top_k, seed=cfg.seed)
+        return selector.select(entries)
+
+    # ------------------------------------------------------------------
     # Fit
     # ------------------------------------------------------------------
     def fit(
@@ -221,6 +289,18 @@ class Vyntri:
                 )
         else:
             train_ds = val_ds = layout.train
+
+        # --- Auto backbone selection (v0.7, §12, §54) ---------------------
+        # Resolve "auto" to a concrete winner before any fitting. Selection
+        # is validation-only (LogME scoring + top-k analytic validation); the
+        # winner is then refit on train + validation (V3 41.2) and the final
+        # test split is never inspected during selection. The winner falls
+        # through to the normal (or scheduled) fit path below.
+        selection: Optional[SelectionResult] = None
+        if cfg.backbone == "auto":
+            selection = self.select_backbone(dataset, top_k=2)
+            self.selection_result_ = selection
+            cfg = cfg.copy(backbone=selection.selected)
 
         # --- Backbone ----------------------------------------------------
         self.backbone_name_ = cfg.backbone
@@ -285,48 +365,67 @@ class Vyntri:
                 t_total=t_total,
                 feature_extraction_s=feature_extraction_s,
                 progress=progress,
+                selection=selection,
             )
 
-        # --- Fit projection ----------------------------------------------
-        t_proj = time.perf_counter()
-        n_classes = len(train_matrix.class_names)
-        dim = cfg._resolved_projection_dim(self.feature_dim_, n_classes)
-        self.projection_ = make_projection(
-            whitening=cfg.whitening,
-            projection_dim=dim,
-            floor_ratio=cfg.floor_ratio,
-            eigenvalue_floor=cfg.eigenvalue_floor,
-            shrinkage=cfg.shrinkage,
-            shrinkage_alpha=cfg.shrinkage_alpha,
-        )
-        if self.projection_ is not None:
-            self.projection_.fit(train_matrix.features, train_matrix.labels)
-        projection_s = time.perf_counter() - t_proj
+        # --- Fit projection / classifier ----------------------------------
+        # With auto selection (v0.7) the winner was already validated during
+        # selection; it is refit on train + validation (V3 41.2) instead of
+        # the train-only fit below.
+        if selection is not None:
+            self._install_selected_winner(selection, train_matrix, val_matrix, cfg)
+            projection_s = adaptation_s = validation_s = 0.0
+        else:
+            t_proj = time.perf_counter()
+            n_classes = len(train_matrix.class_names)
+            dim = cfg._resolved_projection_dim(self.feature_dim_, n_classes)
+            self.projection_ = make_projection(
+                whitening=cfg.whitening,
+                projection_dim=dim,
+                floor_ratio=cfg.floor_ratio,
+                eigenvalue_floor=cfg.eigenvalue_floor,
+                shrinkage=cfg.shrinkage,
+                shrinkage_alpha=cfg.shrinkage_alpha,
+            )
+            if self.projection_ is not None:
+                self.projection_.fit(train_matrix.features, train_matrix.labels)
+            projection_s = time.perf_counter() - t_proj
 
-        # --- Fit analytic classifier --------------------------------------
-        t_adapt = time.perf_counter()
-        train_features = self._project(train_matrix.features)
-        self.classifier_ = AnalyticRidge(lambda_reg=cfg.regularization)
-        self.classifier_.fit(train_features, train_matrix.labels)
-        adaptation_s = time.perf_counter() - t_adapt
+            # --- Fit analytic classifier ------------------------------------
+            t_adapt = time.perf_counter()
+            train_features = self._project(train_matrix.features)
+            self.classifier_ = AnalyticRidge(lambda_reg=cfg.regularization)
+            self.classifier_.fit(train_features, train_matrix.labels)
+            adaptation_s = time.perf_counter() - t_adapt
 
-        # --- Validate on the validation split -----------------------------
-        t_val = time.perf_counter()
-        val_features = self._project(val_matrix.features)
-        val_pred = self.classifier_.predict(val_features)
-        self.validation_accuracy_ = float(np.mean(val_pred == val_matrix.labels))
-        validation_s = time.perf_counter() - t_val
+            # --- Validate on the validation split ---------------------------
+            t_val = time.perf_counter()
+            val_features = self._project(val_matrix.features)
+            val_pred = self.classifier_.predict(val_features)
+            self.validation_accuracy_ = float(np.mean(val_pred == val_matrix.labels))
+            validation_s = time.perf_counter() - t_val
 
-        # --- Store state ---------------------------------------------------
-        self.classes_ = self.classifier_.classes_
-        # Class registry: stable per-name ids assigned at first sight (sorted at fit).
-        self.class_to_idx_ = {name: i for i, name in enumerate(self.classes_)}
-        self._stats = SufficientStatistics.from_features(train_matrix.features, train_matrix.labels)
-        self.sample_counts_ = dict(self._stats.class_counts)
-        resolved_config = cfg.copy(projection_dim=dim)
+            # --- Store state -------------------------------------------------
+            self.classes_ = self.classifier_.classes_
+            # Class registry: stable per-name ids at first sight (sorted at fit).
+            self.class_to_idx_ = {name: i for i, name in enumerate(self.classes_)}
+            self._stats = SufficientStatistics.from_features(train_matrix.features, train_matrix.labels)
+            self.sample_counts_ = dict(self._stats.class_counts)
+
+        resolved_config = cfg.copy(projection_dim=cfg._resolved_projection_dim(self.feature_dim_, len(train_matrix.class_names)))
         # Remember whether projection_dim was user-pinned (vs auto-resolved), so
         # continual updates can grow the auto cap as classes arrive.
         self.metadata_["projection_dim_pinned"] = cfg.projection_dim is not None
+        timings = {
+            "feature_extraction_s": round(feature_extraction_s, 4),
+            "projection_s": round(projection_s, 4),
+            "adaptation_s": round(adaptation_s, 4),
+            "validation_s": round(validation_s, 4),
+            "total_s": round(time.perf_counter() - t_total, 4),
+        }
+        if selection is not None:
+            timings["selection_s"] = round(selection.timings.get("selection_s", 0.0), 4)
+            timings["refit_s"] = round(selection.refit_s, 4)
         self.metadata_ = {
             "dataset": str(Path(dataset).resolve()),
             "layout": layout.kind,
@@ -339,21 +438,21 @@ class Vyntri:
             "split_seed": cfg.seed,
             "val_fraction": cfg.val_fraction,
             "config": resolved_config.to_dict(),
-            "timings": {
-                "feature_extraction_s": round(feature_extraction_s, 4),
-                "projection_s": round(projection_s, 4),
-                "adaptation_s": round(adaptation_s, 4),
-                "validation_s": round(validation_s, 4),
-                "total_s": round(time.perf_counter() - t_total, 4),
-            },
+            "timings": timings,
         }
+        if selection is not None:
+            self.metadata_["selection"] = selection.to_dict()
         self.history_["fit"] = {
             "validation_accuracy": self.validation_accuracy_,
             "timings": self.metadata_["timings"],
             "cache": self.metadata_["feature_cache"],
         }
+        if selection is not None:
+            self.history_["fit"]["selection"] = selection.to_dict()
         self._state = "fitted"
-        self._print_fit_summary(train_matrix, train_hit, time.perf_counter() - t_total)
+        self._print_fit_summary(
+            train_matrix, train_hit, time.perf_counter() - t_total, selection=selection
+        )
         return self
 
     # ------------------------------------------------------------------
@@ -377,6 +476,7 @@ class Vyntri:
         t_total,
         feature_extraction_s,
         progress,
+        selection: Optional[SelectionResult] = None,
     ) -> "Vyntri":
         """Run the escalation ladder, then install the winner's state.
 
@@ -384,6 +484,8 @@ class Vyntri:
         (V3 41.2). The analytic winner is refit on train + validation before
         being installed; the refinement winner is a budget-aware fine-tuned
         model. Every decision is recorded in ``metadata_["schedule"]``.
+        ``selection`` (v0.7) records an auto-selected backbone that was
+        resolved before the ladder ran.
         """
         n_classes = len(train_matrix.class_names)
         ladder_t0 = time.perf_counter()
@@ -444,16 +546,24 @@ class Vyntri:
                 "total_s": round(total_s, 4),
             },
         }
+        if selection is not None:
+            self.metadata_["selection"] = selection.to_dict()
+            self.metadata_["timings"]["selection_s"] = round(
+                selection.timings.get("selection_s", 0.0), 4
+            )
         self.history_["fit"] = {
             "validation_accuracy": self.validation_accuracy_,
             "timings": self.metadata_["timings"],
             "cache": self.metadata_["feature_cache"],
             "schedule": schedule.to_dict(),
         }
+        if selection is not None:
+            self.history_["fit"]["selection"] = selection.to_dict()
 
         if progress:
             self._print_schedule_summary(
-                train_matrix, val_matrix, train_hit, target_accuracy, scheduler, schedule, cfg, total_s
+                train_matrix, val_matrix, train_hit, target_accuracy, scheduler, schedule, cfg,
+                total_s, selection=selection,
             )
         return self
 
@@ -520,22 +630,24 @@ class Vyntri:
             return acc, time.perf_counter() - t0, artifact
         raise ValueError(f"Unknown schedule stage {stage!r}.")
 
-    def _install_analytic_winner(self, winner, train_matrix, val_matrix, cfg, schedule) -> None:
-        """V3 41.2: refit the selected analytic configuration on train + val
-        and install state. ``validation_accuracy_`` keeps the pre-refit
-        selection accuracy; the refit's validation score is recorded on the
-        schedule for transparency (never used for selection)."""
+    def _install_analytic_state(
+        self, train_matrix, val_matrix, cfg, whitening, selection_accuracy
+    ) -> tuple:
+        """V3 41.2: refit the analytic pipeline on train + validation and
+        install state. ``selection_accuracy`` is kept as the reported
+        validation accuracy (the pre-refit selection score); the refit's own
+        validation score is returned for transparency and is never used for
+        selection. Returns ``(refit_s, refit_val_acc)``."""
         n_classes = len(train_matrix.class_names)
         dim = cfg._resolved_projection_dim(self.feature_dim_, n_classes)
-        whitening = cfg.whitening if winner == "fk" else "none"
         all_features = np.concatenate([train_matrix.features, val_matrix.features], axis=0)
         all_labels = np.concatenate([train_matrix.labels, val_matrix.labels], axis=0)
         t_refit = time.perf_counter()
         proj, clf = self._fit_analytic(
             all_features, all_labels, cfg, whitening=whitening, projection_dim=dim
         )
-        schedule.refit_s = round(time.perf_counter() - t_refit, 4)
-        schedule.refit_val_acc = self._val_accuracy(
+        refit_s = round(time.perf_counter() - t_refit, 4)
+        refit_val_acc = self._val_accuracy(
             proj, clf, val_matrix.features, val_matrix.labels
         )
         self.projection_ = proj
@@ -544,7 +656,25 @@ class Vyntri:
         self.class_to_idx_ = {name: i for i, name in enumerate(self.classes_)}
         self._stats = SufficientStatistics.from_features(all_features, all_labels)
         self.sample_counts_ = dict(self._stats.class_counts)
-        self.validation_accuracy_ = schedule.best_accuracy
+        self.validation_accuracy_ = selection_accuracy
+        return refit_s, refit_val_acc
+
+    def _install_analytic_winner(self, winner, train_matrix, val_matrix, cfg, schedule) -> None:
+        """Install the escalation scheduler's analytic winner (v0.6)."""
+        whitening = cfg.whitening if winner == "fk" else "none"
+        refit_s, refit_val_acc = self._install_analytic_state(
+            train_matrix, val_matrix, cfg, whitening, schedule.best_accuracy
+        )
+        schedule.refit_s = refit_s
+        schedule.refit_val_acc = refit_val_acc
+
+    def _install_selected_winner(self, selection, train_matrix, val_matrix, cfg) -> None:
+        """Install the auto-selected backbone's analytic fit (v0.7)."""
+        refit_s, refit_val_acc = self._install_analytic_state(
+            train_matrix, val_matrix, cfg, cfg.whitening, selection.selected_accuracy
+        )
+        selection.refit_s = refit_s
+        selection.refit_val_acc = refit_val_acc
 
     def _install_refine_winner(self, artifact, cfg, train_matrix, img_train, img_val) -> dict:
         """Install the budget-aware fine-tuned model (same state transition
@@ -579,15 +709,24 @@ class Vyntri:
         }
 
     def _print_schedule_summary(
-        self, train_matrix, val_matrix, train_hit, target_accuracy, scheduler, schedule, cfg, total_s
+        self, train_matrix, val_matrix, train_hit, target_accuracy, scheduler, schedule, cfg,
+        total_s, selection=None,
     ) -> None:
         print("Vyntri")
         print(f"Dataset: {self.metadata_['dataset']}")
         print(f"Classes: {len(self.classes_)}")
         print(f"Images (train/val): {train_matrix.n_samples} / {val_matrix.n_samples}")
-        print(f"Backbone: {self.backbone_name_}")
+        if selection is not None:
+            print(f"Backbone: auto -> {selection.selected} (selected)")
+        else:
+            print(f"Backbone: {self.backbone_name_}")
         print(f"Features: {self.feature_dim_}")
         print(f"Feature cache: {'HIT' if train_hit else 'MISS'}")
+        if selection is not None:
+            print(
+                "Selection (LogME): "
+                + ", ".join(f"{n}={selection.scores[n]:.3f}" for n in selection.ranked)
+            )
         print(f"Target accuracy: {target_accuracy}")
         print(f"Ladder: {' -> '.join(scheduler.ladder)}")
         best = (
@@ -776,7 +915,10 @@ class Vyntri:
     def summary(self) -> str:
         """Human-readable summary of configuration and fitted state."""
         lines = ["Vyntri", f"State: {self.state}"]
-        lines.append(f"Backbone: {self.config.backbone}")
+        if self.metadata_.get("selection"):
+            lines.append(f"Backbone: auto -> {self.backbone_name_} (selected)")
+        else:
+            lines.append(f"Backbone: {self.config.backbone}")
         lines.append(f"Whitening: {self.config.whitening}")
         lines.append(f"Shrinkage: {self.config.shrinkage} (alpha={self.config.shrinkage_alpha})")
         lines.append(f"Regularization: {self.config.regularization}")
@@ -808,6 +950,15 @@ class Vyntri:
                     f"Scheduled fit: target={target}, best stage="
                     f"{schedule.get('best_name')} ({schedule.get('best_accuracy'):.1%}), "
                     f"target reached={schedule.get('target_reached')}"
+                )
+            selection = self.metadata_.get("selection")
+            if selection:
+                scores = ", ".join(
+                    f"{n}={selection['scores'][n]:.3f}" for n in selection["ranked"]
+                )
+                lines.append(
+                    f"Backbone selection: {selection['selected']} "
+                    f"(LogME: {scores})"
                 )
             timings = self.metadata_.get("timings", {})
             if timings:
@@ -856,13 +1007,19 @@ class Vyntri:
         model = cls()
         model.config = config
         model._state = "loaded"
+        model.metadata_ = dict(artifact.get("metadata", {}))
 
         model.classes_ = np.asarray(artifact["classes_"])
         model.class_to_idx_ = artifact.get("class_to_idx_")
         model.feature_dim_ = int(artifact["feature_dim_"])
         model.backbone_name_ = artifact.get("backbone_name_", config.backbone)
 
-        backbone, feature_dim = get_backbone(config.backbone)
+        # The saved artifact carries the user's requested config; for
+        # ``backbone="auto"`` (v0.7) the *resolved* winner lives in the fitted
+        # metadata config, and the model must be reconstructed from that.
+        resolved = model.metadata_.get("config") or config.to_dict()
+        backbone_name = resolved.get("backbone") or config.backbone
+        backbone, feature_dim = get_backbone(backbone_name)
         model.backbone_ = backbone
         model.feature_dim_ = int(feature_dim)
 
@@ -889,7 +1046,6 @@ class Vyntri:
             else None
         )
         model.validation_accuracy_ = artifact.get("validation_accuracy_")
-        model.metadata_ = dict(artifact.get("metadata", {}))
         stats = artifact.get("sufficient_statistics")
         model._stats = SufficientStatistics.from_dict(stats) if stats is not None else None
         model.sample_counts_ = artifact.get("sample_counts_")
@@ -1317,7 +1473,7 @@ class Vyntri:
             return self.feature_dim_
         return self.projection_.W.shape[1]
 
-    def _print_fit_summary(self, train_matrix, from_cache: bool, total_s: float) -> None:
+    def _print_fit_summary(self, train_matrix, from_cache: bool, total_s: float, selection=None) -> None:
         cfg = self.config
         proj_name = "FK" if cfg.whitening == "fk" else "none"
         shrink_name = cfg.shrinkage if cfg.whitening == "fk" else "n/a"
@@ -1325,9 +1481,23 @@ class Vyntri:
         print(f"Dataset: {self.metadata_['dataset']}")
         print(f"Classes: {len(self.classes_)}")
         print(f"Images (train): {train_matrix.n_samples}")
-        print(f"Backbone: {self.backbone_name_}")
+        if selection is not None:
+            print(f"Backbone: auto -> {selection.selected} (selected)")
+        else:
+            print(f"Backbone: {self.backbone_name_}")
         print(f"Features: {self.feature_dim_}")
         print(f"Feature cache: {'HIT' if from_cache else 'MISS'}")
+        if selection is not None:
+            print(
+                "Selection (LogME): "
+                + ", ".join(f"{n}={selection.scores[n]:.3f}" for n in selection.ranked)
+            )
+            print(
+                "Validated (top-k): "
+                + ", ".join(
+                    f"{n}={selection.validation_accuracies[n]:.1%}" for n in selection.validated
+                )
+            )
         print(f"Projection: {proj_name}")
         print(f"Shrinkage: {shrink_name}")
         print(f"Classifier: Analytic Ridge (lambda={cfg.regularization})")
