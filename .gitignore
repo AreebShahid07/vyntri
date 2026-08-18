@@ -22,3 +22,8 @@ dist/
 # OS
 .DS_Store
 Thumbs.db
+
+# Notebook-generated artifacts (created when the classroom notebooks run)
+notebooks/*_data/
+notebooks/*.vyntri
+notebooks/predictions.csv

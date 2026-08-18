@@ -135,6 +135,7 @@ re-allocates boundaries as classes arrive. Memory note: the statistics are
 | Scheduling (v0.6) | `fit(target_accuracy=..., max_time_seconds=...)` — deterministic escalation ladder (ridge → FK → limited refinement), validation-only selection, refit on train+val, full per-decision log |
 | Selection (v0.7) | `backbone="auto"` — LogME scoring + top-k analytic validation (research-validated), validation-only selection, `select_backbone()` returns a `SelectionResult` |
 | Advanced (v0.8) | `whitening="slce"` (supervised centroid-encoder projection) and `shrinkage="ledoit_wolf"` (data-estimated intensity) — faithful ports with attribution, resource estimates, clear statistics-only-update errors |
+| Notebooks (v0.9) | `notebooks/` classroom tutorials — first model, backbone comparison, whitening comparison, continual update — ready for a teaching setting, structurally tested |
 | Reproducibility | `seed`, resolved config stored with the fitted model |
 
 ## Roadmap
@@ -384,6 +385,10 @@ zero-cost proxies) intentionally stay in the research repository.
 
 ## Release notes
 
+- **v0.9** — classroom notebooks: four executable tutorials under
+  `notebooks/` covering the spec §60 teaching arc — first model,
+  backbone comparison, whitening comparison, continual update — plus a
+  folder README and a structural test that keeps them valid and on-topic.
 - **v0.8** — advanced analytic methods: `whitening="slce"` (Supervised
   Linear Centroid-Encoder projection, Ghosh & Kirby 2024) and
   `shrinkage="ledoit_wolf"` (Ledoit & Wolf 2004, faithful port of the
