@@ -1025,10 +1025,11 @@ class Vyntri:
 
         proj_state = artifact.get("projection")
         if proj_state is not None:
-            # Only FK produces projection state in v0.1; the saved model is
-            # authoritative, so reconstruct it as FK regardless of config.
+            # Reconstruct the projection from the *fitted resolved* config so
+            # SLCE (v0.8) round-trips as SLCE and FK as FK.
+            whitening = resolved.get("whitening", config.whitening)
             model.projection_ = make_projection(
-                whitening="fk",
+                whitening=whitening,
                 projection_dim=int(proj_state.get("projection_dim", config.projection_dim or 1)),
                 floor_ratio=config.floor_ratio,
                 eigenvalue_floor=config.eigenvalue_floor,
@@ -1096,6 +1097,24 @@ class Vyntri:
             )
         t_total = time.perf_counter()
         cfg = self._fitted_config()
+        # v0.8 advanced methods that need data beyond the sufficient
+        # statistics cannot support statistics-only continual updates
+        # (Master spec §26, §86): fail clearly instead of silently degrading.
+        if cfg.whitening == "slce":
+            raise ConfigurationError(
+                "model.update() requires the FK projection, but this model was "
+                "fitted with whitening='slce' (v0.8, advanced). SLCE is not "
+                "supported by the statistics-only analytic update path. Re-fit "
+                "(model.fit) or use whitening='fk' for continual learning."
+            )
+        if cfg.shrinkage == "ledoit_wolf":
+            raise ConfigurationError(
+                "model.update() requires statistics-only shrinkage, but this "
+                "model used shrinkage='ledoit_wolf' (v0.8): the Ledoit-Wolf "
+                "estimator needs raw features, which the sufficient statistics "
+                "do not carry. Re-fit (model.fit) or use shrinkage='diagonal' "
+                "for continual updates."
+            )
 
         layout = detect_layout(dataset)
         ds = layout.train
@@ -1475,7 +1494,7 @@ class Vyntri:
 
     def _print_fit_summary(self, train_matrix, from_cache: bool, total_s: float, selection=None) -> None:
         cfg = self.config
-        proj_name = "FK" if cfg.whitening == "fk" else "none"
+        proj_name = {"fk": "FK", "slce": "SLCE", "none": "none"}.get(cfg.whitening, cfg.whitening)
         shrink_name = cfg.shrinkage if cfg.whitening == "fk" else "n/a"
         print("Vyntri")
         print(f"Dataset: {self.metadata_['dataset']}")

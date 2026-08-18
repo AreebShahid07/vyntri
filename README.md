@@ -124,8 +124,8 @@ re-allocates boundaries as classes arrive. Memory note: the statistics are
 |---|---|
 | Data | folder-per-class and explicit train/val/test layouts, deterministic hash-based stratified split, tiny-class handling |
 | Backbone | MobileNetV3-Small + ResNet18 + ResNet50 (frozen, ImageNet pretrained); registry validated at construction |
-| Whitening | FK/discriminative whitening with eigenvalue flooring (float64-stable) |
-| Shrinkage | diagonal covariance shrinkage (`shrinkage_alpha`) |
+| Whitening | FK/discriminative whitening (default) or SLCE (v0.8) — eigenvalue flooring / positivity floors, float64-stable |
+| Shrinkage | diagonal (default) or Ledoit-Wolf (v0.8, data-estimated) covariance shrinkage |
 | Classifier | analytic ridge, float64 solve, condition diagnostics |
 | Evaluation | accuracy, macro/weighted F1, balanced accuracy, confusion matrix |
 | Persistence | `.vyntri` zip (JSON + npy) — schema-versioned, no pickle on load |
@@ -134,6 +134,7 @@ re-allocates boundaries as classes arrive. Memory note: the statistics are
 | Fine-tuning (v0.5) | optional `fine_tune()` — linear head / last block / full backbone, validation-based checkpoint selection, full training metadata; kept separate from the analytic path |
 | Scheduling (v0.6) | `fit(target_accuracy=..., max_time_seconds=...)` — deterministic escalation ladder (ridge → FK → limited refinement), validation-only selection, refit on train+val, full per-decision log |
 | Selection (v0.7) | `backbone="auto"` — LogME scoring + top-k analytic validation (research-validated), validation-only selection, `select_backbone()` returns a `SelectionResult` |
+| Advanced (v0.8) | `whitening="slce"` (supervised centroid-encoder projection) and `shrinkage="ledoit_wolf"` (data-estimated intensity) — faithful ports with attribution, resource estimates, clear statistics-only-update errors |
 | Reproducibility | `seed`, resolved config stored with the fitted model |
 
 ## Roadmap
@@ -276,6 +277,46 @@ explainable. Semantics, following the V3 Phase 7 evidence:
   (head-only, Adam lr=1e-3, 3 epochs) and stops early once the remaining
   budget is spent, keeping the best-on-validation checkpoint.
 
+## Advanced analytic methods (v0.8)
+
+Two research-validated, advanced-only options (Master spec §31-32, §7, §55):
+
+```python
+model = Vyntri(whitening="slce")        # SLCE projection instead of FK
+model = Vyntri(shrinkage="ledoit_wolf") # data-estimated shrinkage intensity
+```
+
+**SLCE** (Supervised Linear Centroid-Encoder, Ghosh & Kirby, Pattern
+Recognition 2024, arXiv:2306.04622 — not a Vyntri invention) maps each
+sample toward its class centroid with an orthonormal linear projection. Its
+closed-form objective (paper Eq. 17) is a symmetric eigenproblem; only the
+positive-eigenvalue directions are kept, at most `C-1` of them (paper
+Properties 3/6). Diagnostics: `model.projection_.spectrum_`,
+`.n_positive_`, `.effective_rank_`; resource note:
+`SLCEProjection.estimate_memory(n, d)` reports the `O(n d + d²)` fit memory.
+
+**Ledoit-Wolf shrinkage** (Ledoit & Wolf, "A Well-Conditioned Estimator for
+Large-Dimensional Covariance Matrices", J. Multivariate Analysis 88(2),
+2004) shrinks the FK within-class covariance toward a scaled identity with a
+*data-estimated* intensity — `shrinkage_alpha` is ignored. The estimator is
+a faithful NumPy port of the scikit-learn reference implementation
+(cross-checked to 1e-12 in the test suite).
+
+Both are advanced controls with honest limits:
+
+- SLCE and Ledoit-Wolf are **not** supported by the statistics-only
+  continual path — `model.update()` raises a clear error telling you to
+  re-fit or use `whitening="fk"` / `shrinkage="diagonal"` (Master spec
+  §26, §86: statistics-only updates apply where the method supports them).
+- Ledoit-Wolf's intensity is data-estimated and can be aggressive when the
+  feature dimension is small relative to the sample count (its documented
+  finite-sample behavior; the same as the reference implementation).
+- SLCE is a supervised projection, not a whitening: shrinkage does not
+  apply to it.
+
+Both are exposed through the low-level components namespace too
+(`FKProjection`, `SLCEProjection`, `AnalyticRidge`).
+
 ## Configuration
 
 All defaults are documented with provenance:
@@ -343,6 +384,11 @@ zero-cost proxies) intentionally stay in the research repository.
 
 ## Release notes
 
+- **v0.8** — advanced analytic methods: `whitening="slce"` (Supervised
+  Linear Centroid-Encoder projection, Ghosh & Kirby 2024) and
+  `shrinkage="ledoit_wolf"` (Ledoit & Wolf 2004, faithful port of the
+  scikit-learn reference). Both carry attribution, resource estimates, and
+  clear statistics-only-update errors; SLCE saves/loads correctly.
 - **v0.7** — backbone auto-selection: `Vyntri(backbone="auto")` scores every
   registered backbone with LogME (research-validated, V3 Stage 6), validates
   the top-k with the configured analytic pipeline on the validation split,

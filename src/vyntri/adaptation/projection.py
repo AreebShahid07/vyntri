@@ -1,6 +1,7 @@
-"""FK (Fukunaga–Koontz) / discriminative-whitening projection.
+"""Analytic projections: FK discriminative whitening and SLCE (v0.8).
 
-This is a research-derived component (not a Vyntri invention). The recipe
+FK (Fukunaga–Koontz) / discriminative-whitening projection. This is a
+research-derived component (not a Vyntri invention). The recipe
 (Master spec §6):
 
 1. Center features (training mean).
@@ -36,7 +37,7 @@ from typing import Dict, Optional, Union
 import numpy as np
 
 from ..exceptions import NumericalError, ProjectionError
-from .shrinkage import shrink_within_class_from_stats
+from .shrinkage import shrink_within_class, shrink_within_class_from_stats
 
 
 class FKProjection:
@@ -104,7 +105,16 @@ class FKProjection:
             mask = labels == c
             class_sums[str(c)] = X64[mask].sum(axis=0)
             class_counts[str(c)] = int(mask.sum())
-        return self.fit_from_statistics(xtx, class_sums, class_counts, n, dtype=features.dtype)
+        # Ledoit-Wolf (v0.8) needs per-sample fourth-order moments that the
+        # sufficient statistics do not carry, so the shrunk within-class
+        # covariance is estimated from the raw class-centered data here.
+        precomputed = None
+        if self.shrinkage == "ledoit_wolf":
+            precomputed = shrink_within_class(features, labels, method="ledoit_wolf").covariance
+        return self.fit_from_statistics(
+            xtx, class_sums, class_counts, n,
+            dtype=features.dtype, precomputed_covariance=precomputed,
+        )
 
     def fit_from_statistics(
         self,
@@ -113,6 +123,7 @@ class FKProjection:
         class_counts: Dict[str, int],
         n_samples: int,
         dtype: np.dtype = np.float32,
+        precomputed_covariance: Optional[np.ndarray] = None,
     ) -> "FKProjection":
         """Fit from sufficient statistics (continual-update path, v0.2).
 
@@ -160,6 +171,7 @@ class FKProjection:
             res = shrink_within_class_from_stats(
                 XtX, class_sums, class_counts, n,
                 method=self.shrinkage, alpha=self.shrinkage_alpha,
+                precomputed_covariance=precomputed_covariance,
             )
             self.shrinkage_alpha_ = float(res.alpha)
             S_W = res.covariance
@@ -258,6 +270,159 @@ class FKProjection:
         return self
 
 
+class SLCEProjection:
+    """Supervised Linear Centroid-Encoder (SLCE) projection (v0.8, §32).
+
+    Established research: Ghosh & Kirby, "Yet Another Algorithm for
+    Supervised Principal Component Analysis: Supervised Linear
+    Centroid-Encoder", Pattern Recognition 2024 (arXiv:2306.04622). Vyntri's
+    contribution is implementation and evaluation, not the method. This is a
+    faithful NumPy port of the Vyntri research implementation
+    (``vyntri-research/vyntri/projection/slce.py``).
+
+    The method maps each sample toward the *centroid of its class* with an
+    orthonormal linear projection. With data ``X`` (n x d) and the centroid
+    matrix ``C~`` (row i = centroid of the class of sample i), the rank-k
+    projection solves the paper's Eq. 15 (minimize the centroid-
+    reconstruction loss) whose closed-form solution (Eq. 17) is the
+    eigendecomposition of the symmetric matrix ``M = X^T C~ + C~^T X - X^T X``,
+    keeping the eigenvectors with the largest *positive* eigenvalues. After
+    mean subtraction the centroid matrix is linearly dependent, so ``M`` has
+    at most ``C-1`` positive eigenvalues (paper Property 3); directions with
+    zero or negative eigenvalues no longer reduce the loss and are discarded
+    (paper Property 6).
+
+    Effective rank: ``min(projection_dim, n_positive_, n_classes - 1)``.
+    Diagnostics: ``spectrum_`` (eigenvalues of ``M``, descending),
+    ``n_positive_``, ``effective_floor_``. The eigenvalue floor is used only
+    to decide "positive" under float32 rounding; it is not an inverse
+    square-root floor (SLCE never inverts a covariance).
+
+    Resource limits (§55): fit materializes the centroid matrix (n x d) and
+    a symmetric d x d eigenproblem -- O(n d) memory plus O(d^2); see
+    :meth:`estimate_memory`. Shrinkage does not apply (SLCE is not a
+    within-class covariance method), and the projection is not supported by
+    the statistics-only continual-update path.
+    """
+
+    def __init__(
+        self,
+        projection_dim: int = 128,
+        eigenvalue_floor: Optional[float] = None,
+    ) -> None:
+        self.projection_dim = int(projection_dim)
+        self.eigenvalue_floor = eigenvalue_floor
+
+        self.W: Optional[np.ndarray] = None
+        self.mean_: Optional[np.ndarray] = None
+        self.spectrum_: Optional[np.ndarray] = None
+        self.n_positive_: int = 0
+        self.effective_floor_: Optional[float] = None
+        self.effective_rank_: Optional[int] = None
+        self.classes_: Optional[np.ndarray] = None
+
+    @staticmethod
+    def estimate_memory(n_samples: int, n_features: int) -> int:
+        """Peak float64 bytes during :meth:`fit` (centroid + eigenproblem)."""
+        n, d = int(n_samples), int(n_features)
+        return 8 * (n * d + 2 * d * d)
+
+    # ------------------------------------------------------------------
+    def fit(self, features: np.ndarray, labels: np.ndarray) -> "SLCEProjection":
+        features = np.asarray(features)
+        unique = np.unique(labels)
+        if len(unique) < 2:
+            raise ProjectionError(
+                f"Need at least 2 classes to fit a projection, got {len(unique)}."
+            )
+        n, d = features.shape
+        if n < 2 or d < 1:
+            raise ProjectionError(f"Need at least 2 samples and 1 feature, got n={n}, d={d}.")
+        dtype = features.dtype
+
+        X = features.astype(np.float64)
+        mean_global = X.mean(axis=0)
+        self.mean_ = mean_global.astype(dtype)
+        Xc = X - mean_global
+
+        # --- Centroid matrix C~ (n x d): row i = centered class centroid ---
+        centroids = {}
+        for c in unique:
+            X_c = X[labels == c]
+            centroids[str(c)] = X_c.mean(axis=0) - mean_global
+        C = np.stack([centroids[str(lbl)] for lbl in labels])  # (n, d)
+
+        # --- Symmetric M = X^T C~ + C~^T X - X^T X (paper Eq. 17) --------
+        XtC = Xc.T @ C
+        M = XtC + XtC.T - Xc.T @ Xc
+        M = (M + M.T) / 2.0  # enforce exact symmetry for eigh
+
+        try:
+            eigvals, eigvecs = np.linalg.eigh(M)
+        except np.linalg.LinAlgError as exc:
+            raise NumericalError(
+                f"Eigendecomposition of the SLCE objective failed: {exc}"
+            ) from exc
+        # eigh returns ascending; reverse to descending.
+        eigvals = eigvals[::-1]
+        eigvecs = eigvecs[:, ::-1]
+        self.spectrum_ = eigvals.copy()
+        if not np.all(np.isfinite(eigvals)):
+            raise NumericalError("SLCE produced non-finite eigenvalues.")
+
+        lam_max = float(eigvals[0]) if eigvals.size else 1.0
+        if self.eigenvalue_floor is not None:
+            floor = float(self.eigenvalue_floor)
+        else:
+            floor = np.finfo(np.float64).eps * max(lam_max, 1.0)
+        self.effective_floor_ = float(floor)
+        self.n_positive_ = int((eigvals > floor).sum())
+
+        # Property 6: only positive eigenvalues reduce the loss; at most C-1
+        # are positive (Property 3).
+        k = min(self.projection_dim, self.n_positive_, len(unique) - 1)
+        k = max(k, 1)
+        self.W = eigvecs[:, :k].astype(dtype)
+        self.effective_rank_ = int(k)
+        return self
+
+    def transform(self, features: np.ndarray) -> np.ndarray:
+        if self.W is None or self.mean_ is None:
+            raise ProjectionError("Projection not fitted yet. Call fit() first.")
+        features = np.asarray(features)
+        return (features - self.mean_) @ self.W
+
+    def fit_transform(self, features: np.ndarray, labels: np.ndarray) -> np.ndarray:
+        return self.fit(features, labels).transform(features)
+
+    # ------------------------------------------------------------------
+    def state_dict(self) -> dict:
+        return {
+            "name": "slce",
+            "projection_dim": self.projection_dim,
+            "eigenvalue_floor": self.eigenvalue_floor,
+            "W": self.W,
+            "mean_": self.mean_,
+            "spectrum_": self.spectrum_,
+            "n_positive_": self.n_positive_,
+            "effective_floor_": self.effective_floor_,
+            "effective_rank_": self.effective_rank_,
+            "classes_": None if self.classes_ is None else list(self.classes_),
+        }
+
+    def load_state_dict(self, state: dict) -> "SLCEProjection":
+        self.projection_dim = int(state["projection_dim"])
+        self.eigenvalue_floor = state.get("eigenvalue_floor")
+        self.W = state["W"]
+        self.mean_ = state["mean_"]
+        self.spectrum_ = state["spectrum_"]
+        self.n_positive_ = int(state.get("n_positive_", 0))
+        self.effective_floor_ = state.get("effective_floor_")
+        self.effective_rank_ = state.get("effective_rank_")
+        self.classes_ = np.asarray(state["classes_"]) if state.get("classes_") is not None else None
+        return self
+
+
 def make_projection(
     whitening: str,
     projection_dim: int,
@@ -265,7 +430,7 @@ def make_projection(
     eigenvalue_floor: Optional[float],
     shrinkage: str,
     shrinkage_alpha: Optional[float],
-) -> Union[FKProjection, None]:
+) -> Union[FKProjection, SLCEProjection, None]:
     """Build a projection for a whitening name. ``None`` = no projection."""
     if whitening == "fk":
         return FKProjection(
@@ -275,6 +440,13 @@ def make_projection(
             shrinkage=shrinkage,
             shrinkage_alpha=shrinkage_alpha,
         )
+    if whitening == "slce":
+        return SLCEProjection(
+            projection_dim=projection_dim,
+            eigenvalue_floor=eigenvalue_floor,
+        )
     if whitening == "none":
         return None
-    raise ProjectionError(f"Unknown whitening {whitening!r}.")  # pragma: no cover
+    raise ProjectionError(
+        f"Unknown whitening {whitening!r}. Valid values: 'fk', 'slce', 'none'."
+    )

@@ -35,8 +35,8 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from .backbones import available_backbones
 from .exceptions import ConfigurationError
 
-VALID_WHITENING = ("fk", "none")
-VALID_SHRINKAGE = ("diagonal", "none")
+VALID_WHITENING = ("fk", "slce", "none")
+VALID_SHRINKAGE = ("diagonal", "ledoit_wolf", "none")
 VALID_DEVICES = ("auto", "cpu", "cuda")
 VALID_DTYPES = ("float32", "float64")
 
@@ -68,28 +68,36 @@ _PARAM_META: Dict[str, Dict[str, Any]] = {
         "type": "str",
         "default": "fk",
         "valid_values": VALID_WHITENING,
-        "description": "Feature whitening: 'fk' (discriminative FK whitening) or 'none' (raw features).",
-        "example": "fk",
+        "description": "Feature projection: 'fk' (FK/discriminative whitening, default), "
+        "'slce' (supervised linear centroid-encoder, v0.8, advanced), or "
+        "'none' (raw features).",
+        "example": "slce",
         "cache_implications": "None — projection is fitted, not cached.",
-        "interaction": "With 'none', shrinkage has no effect.",
+        "interaction": "With 'none' or 'slce', shrinkage has no effect. SLCE does "
+        "not support the statistics-only continual-update path.",
     },
     "shrinkage": {
         "type": "str",
         "default": "diagonal",
         "valid_values": VALID_SHRINKAGE,
-        "description": "Covariance shrinkage target for the FK within-class covariance.",
-        "example": "diagonal",
+        "description": "Covariance shrinkage target for the FK within-class covariance: "
+        "'diagonal' (default), 'ledoit_wolf' (v0.8: data-estimated intensity "
+        "toward scaled identity, Ledoit & Wolf 2004), or 'none'.",
+        "example": "ledoit_wolf",
         "cache_implications": "None — projection is fitted, not cached.",
-        "interaction": "Only applies when whitening='fk'. With whitening='none', ignored.",
+        "interaction": "Only applies when whitening='fk'. With whitening='none' "
+        "or 'slce', ignored. 'ledoit_wolf' needs raw features (not the "
+        "statistics-only update path) and ignores shrinkage_alpha.",
     },
     "shrinkage_alpha": {
         "type": "float",
         "default": 0.5,
         "valid_values": "[0.0, 1.0]",
-        "description": "Shrinkage intensity: (1 - alpha) * S_W + alpha * T.",
+        "description": "Shrinkage intensity: (1 - alpha) * S_W + alpha * T. Ignored "
+        "when shrinkage='ledoit_wolf' (the intensity is data-estimated).",
         "example": 0.25,
         "cache_implications": "None — projection is fitted, not cached.",
-        "interaction": "Only meaningful when shrinkage != 'none' and whitening='fk'.",
+        "interaction": "Only meaningful when shrinkage in ('diagonal',) and whitening='fk'.",
     },
     "regularization": {
         "type": "float",
@@ -240,15 +248,19 @@ class Config:
     (validation-only; the test split is never used)."""
 
     whitening: str = "fk"
-    """Feature whitening: ``"fk"`` (discriminative FK whitening) or
+    """Feature projection: ``"fk"`` (FK/discriminative whitening, default),
+    ``"slce"`` (supervised linear centroid-encoder, v0.8, advanced), or
     ``"none"`` (raw features). Cache implications: none."""
 
     shrinkage: str = "diagonal"
     """Covariance shrinkage target for the FK within-class covariance:
-    ``"diagonal"`` or ``"none"``. No effect without ``whitening="fk"``."""
+    ``"diagonal"`` (default), ``"ledoit_wolf"`` (v0.8, data-estimated
+    intensity toward scaled identity, Ledoit & Wolf 2004), or ``"none"``.
+    No effect without ``whitening="fk"``."""
 
     shrinkage_alpha: float = 0.5
-    """Shrinkage intensity in [0, 1]: ``(1 - alpha) * S_W + alpha * T``."""
+    """Shrinkage intensity in [0, 1]: ``(1 - alpha) * S_W + alpha * T``.
+    Ignored when ``shrinkage="ledoit_wolf"`` (data-estimated)."""
 
     regularization: float = 1e-4
     """Ridge regularization lambda (> 0) for the analytic classifier."""
@@ -446,10 +458,23 @@ class Config:
         values interact (e.g., shrinkage is ignored when whitening='none').
         """
         notes: List[str] = []
-        if self.whitening == "none" and self.shrinkage != "none":
+        if self.whitening in ("none", "slce") and self.shrinkage != "none":
             notes.append(
-                f"shrinkage={self.shrinkage!r} is ignored because whitening='none'. "
+                f"shrinkage={self.shrinkage!r} is ignored because whitening={self.whitening!r}. "
                 "Shrinkage only applies to the FK within-class covariance."
+            )
+        if self.shrinkage == "ledoit_wolf":
+            notes.append(
+                "shrinkage='ledoit_wolf' ignores shrinkage_alpha (the intensity is "
+                "data-estimated) and needs raw features: model.update() (the "
+                "statistics-only continual path) cannot re-estimate it -- re-fit "
+                "or use shrinkage='diagonal'."
+            )
+        if self.whitening == "slce":
+            notes.append(
+                "whitening='slce' (v0.8, advanced) is not supported by the "
+                "statistics-only model.update() path; re-fit to continue analytic "
+                "continual learning."
             )
         if self.eigenvalue_floor is not None:
             notes.append(

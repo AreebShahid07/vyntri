@@ -43,7 +43,7 @@ from ..exceptions import ConfigurationError
 #: Human-readable description of what each rung adds (expected gain).
 _STAGE_DESCRIPTIONS = {
     "ridge": "cheapest baseline: analytic ridge on raw frozen features",
-    "fk": "configured analytic pipeline: FK whitening + shrinkage + ridge",
+    "fk": "configured analytic pipeline (FK or SLCE projection + shrinkage + ridge)",
     "refine_last_layer": "limited gradient refinement: head-only fine-tuning",
 }
 
