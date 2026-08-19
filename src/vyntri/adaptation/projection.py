@@ -188,17 +188,25 @@ class FKProjection:
         lam_max = float(np.max(eigvals)) if eigvals.size else 1.0
         if not np.isfinite(lam_max):
             raise NumericalError("Within-class scatter produced non-finite eigenvalues.")
+        # Use abs() so negative lam_max (shouldn't happen from eigh, but
+        # defensive) doesn't collapse the floor to zero.
+        scale = max(abs(lam_max), 1.0)
         if self.eigenvalue_floor is not None:
             floor = float(self.eigenvalue_floor)
         else:
-            floor = self.floor_ratio * lam_max
+            floor = self.floor_ratio * scale
         eps = np.finfo(np.float64).eps
-        floor = max(floor, eps * lam_max)
+        floor = max(floor, eps * scale)
 
         self.effective_floor_ = float(floor)
 
         floored = np.maximum(eigvals, floor)
         inv_sqrt = (eigvecs * (floored ** -0.5)) @ eigvecs.T
+        if not np.all(np.isfinite(inv_sqrt)):
+            raise NumericalError(
+                "FK inverse-square-root produced non-finite values. "
+                "The within-class covariance may be degenerate."
+            )
 
         # --- Whiten class means; eigen the between-class matrix -----------
         S_B_w = np.zeros((d, d), dtype=np.float64)
@@ -335,6 +343,7 @@ class SLCEProjection:
             raise ProjectionError(
                 f"Need at least 2 classes to fit a projection, got {len(unique)}."
             )
+        self.classes_ = unique
         n, d = features.shape
         if n < 2 or d < 1:
             raise ProjectionError(f"Need at least 2 samples and 1 feature, got n={n}, d={d}.")
@@ -379,9 +388,15 @@ class SLCEProjection:
         self.n_positive_ = int((eigvals > floor).sum())
 
         # Property 6: only positive eigenvalues reduce the loss; at most C-1
-        # are positive (Property 3).
+        # are positive (Property 3).  Do NOT force k >= 1: when
+        # n_positive_ == 0 there is no discriminative direction to keep.
         k = min(self.projection_dim, self.n_positive_, len(unique) - 1)
-        k = max(k, 1)
+        if k <= 0:
+            raise ProjectionError(
+                "SLCE found no positive discriminative eigenvalues. "
+                f"n_positive_={self.n_positive_}, n_classes={len(unique)}. "
+                "Consider using whitening='fk' or adding more diverse data."
+            )
         self.W = eigvecs[:, :k].astype(dtype)
         self.effective_rank_ = int(k)
         return self

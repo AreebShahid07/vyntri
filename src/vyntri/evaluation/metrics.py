@@ -57,11 +57,17 @@ def evaluate_classification(
     if len(labels) == 0:
         raise EvaluationError("Cannot evaluate an empty sample set.")
 
-    unknown = sorted(set(np.asarray(labels, dtype=object).tolist()) - set(class_names))
-    if unknown:
+    unknown_true = sorted(set(np.asarray(labels, dtype=object).tolist()) - set(class_names))
+    if unknown_true:
         raise EvaluationError(
-            f"Labels contain classes the model does not know: {unknown}. "
+            f"Labels contain classes the model does not know: {unknown_true}. "
             "Evaluate with data whose classes match the fitted model."
+        )
+    unknown_pred = sorted(set(np.asarray(predictions, dtype=object).tolist()) - set(class_names))
+    if unknown_pred:
+        raise EvaluationError(
+            f"Predictions contain classes the model does not know: {unknown_pred}. "
+            "Ensure predictions come from the same fitted model."
         )
 
     cm = confusion_matrix(labels, predictions, class_names)

@@ -44,6 +44,7 @@ from .exceptions import (
     EvaluationError,
     FineTuneError,
     SerializationError,
+    SplitError,
 )
 from .data.dataset import IMAGE_EXTENSIONS as _IMAGE_EXTENSIONS
 from .continual import SufficientStatistics
@@ -70,6 +71,20 @@ def _require_fitted(model: "Vyntri") -> None:
     if model.state not in _FITTED_STATES:
         raise ConfigurationError(
             f"Model is {model.state!r}; fit it first (model.fit('./dataset'))."
+        )
+
+
+def _validate_split_sizes(train_idx, val_idx, context: str = "fit") -> None:
+    """Raise a clear error when a split produces an empty fold."""
+    if len(train_idx) == 0:
+        raise SplitError(
+            f"{context}: training split is empty. The dataset may be too small "
+            "for the requested train/validation split."
+        )
+    if len(val_idx) == 0:
+        raise SplitError(
+            f"{context}: validation split is empty. The dataset may be too small "
+            "for the requested train/validation split."
         )
 
 
@@ -219,6 +234,7 @@ class Vyntri:
                     fractions=(1.0 - cfg.val_fraction, cfg.val_fraction),
                     seed=cfg.seed,
                 )
+                _validate_split_sizes(train_idx, val_idx, context=f"backbone selection for {name}")
                 train_matrix = self._slice_matrix(full_matrix, train_idx)
                 val_matrix = self._slice_matrix(full_matrix, val_idx)
             entries[name] = (
@@ -290,170 +306,196 @@ class Vyntri:
         else:
             train_ds = val_ds = layout.train
 
-        # --- Auto backbone selection (v0.7, §12, §54) ---------------------
-        # Resolve "auto" to a concrete winner before any fitting. Selection
-        # is validation-only (LogME scoring + top-k analytic validation); the
-        # winner is then refit on train + validation (V3 41.2) and the final
-        # test split is never inspected during selection. The winner falls
-        # through to the normal (or scheduled) fit path below.
-        selection: Optional[SelectionResult] = None
-        if cfg.backbone == "auto":
-            selection = self.select_backbone(dataset, top_k=2)
-            self.selection_result_ = selection
-            cfg = cfg.copy(backbone=selection.selected)
-
-        # --- Backbone ----------------------------------------------------
-        self.backbone_name_ = cfg.backbone
-        backbone, feature_dim = get_backbone(cfg.backbone)
-        self.backbone_ = backbone
-        self.feature_dim_ = int(feature_dim)
-        # A fresh analytic fit discards any previous fine-tuned state.
-        self.finetuned_model_ = None
-        backbone_id = backbone_identity(cfg.backbone)
-
-        # --- Feature extraction (cached) ---------------------------------
-        t_feat = time.perf_counter()
-        extractor = FeatureExtractor(
-            backbone,
-            device=cfg.device,
-            input_size=cfg.input_size,
-            batch_size=cfg.batch_size,
-            num_workers=cfg.num_workers,
-            backbone_id=backbone_id,
-        )
-        cache = FeatureCache(cfg.cache_dir)
-
-        if layout.kind == "explicit":
-            train_matrix, train_hit = self._extract(extractor, cache, train_ds, cfg)
-            val_matrix, val_hit = self._extract(extractor, cache, val_ds, cfg)
-            img_train, img_val = train_ds, val_ds
-            # The scheduler's refinement rung needs the same preprocessing.
-            if img_train.transform is None:
-                img_train.transform = get_transform(cfg.input_size)
-        else:
-            full_matrix, full_hit = self._extract(extractor, cache, train_ds, cfg)
-            train_idx, val_idx = stratified_split(
-                full_matrix.sample_ids,
-                full_matrix.labels,
-                fractions=(1.0 - cfg.val_fraction, cfg.val_fraction),
-                seed=cfg.seed,
-            )
-            train_matrix = self._slice_matrix(full_matrix, train_idx)
-            val_matrix = self._slice_matrix(full_matrix, val_idx)
-            train_hit = val_hit = full_hit
-            full_ds = layout.train
-            if full_ds.transform is None:
-                full_ds.transform = get_transform(cfg.input_size)
-            img_train = Subset(full_ds, train_idx)
-            img_val = Subset(full_ds, val_idx)
-        feature_extraction_s = time.perf_counter() - t_feat
-
-        if scheduled:
-            return self._fit_scheduled(
-                train_matrix,
-                val_matrix,
-                img_train,
-                img_val,
-                cfg,
-                layout,
-                backbone_id,
-                train_hit,
-                dataset=dataset,
-                train_ds=train_ds,
-                target_accuracy=target_accuracy,
-                max_time_seconds=max_time_seconds,
-                t_total=t_total,
-                feature_extraction_s=feature_extraction_s,
-                progress=progress,
-                selection=selection,
-            )
-
-        # --- Fit projection / classifier ----------------------------------
-        # With auto selection (v0.7) the winner was already validated during
-        # selection; it is refit on train + validation (V3 41.2) instead of
-        # the train-only fit below.
-        if selection is not None:
-            self._install_selected_winner(selection, train_matrix, val_matrix, cfg)
-            projection_s = adaptation_s = validation_s = 0.0
-        else:
-            t_proj = time.perf_counter()
-            n_classes = len(train_matrix.class_names)
-            dim = cfg._resolved_projection_dim(self.feature_dim_, n_classes)
-            self.projection_ = make_projection(
-                whitening=cfg.whitening,
-                projection_dim=dim,
-                floor_ratio=cfg.floor_ratio,
-                eigenvalue_floor=cfg.eigenvalue_floor,
-                shrinkage=cfg.shrinkage,
-                shrinkage_alpha=cfg.shrinkage_alpha,
-            )
-            if self.projection_ is not None:
-                self.projection_.fit(train_matrix.features, train_matrix.labels)
-            projection_s = time.perf_counter() - t_proj
-
-            # --- Fit analytic classifier ------------------------------------
-            t_adapt = time.perf_counter()
-            train_features = self._project(train_matrix.features)
-            self.classifier_ = AnalyticRidge(lambda_reg=cfg.regularization)
-            self.classifier_.fit(train_features, train_matrix.labels)
-            adaptation_s = time.perf_counter() - t_adapt
-
-            # --- Validate on the validation split ---------------------------
-            t_val = time.perf_counter()
-            val_features = self._project(val_matrix.features)
-            val_pred = self.classifier_.predict(val_features)
-            self.validation_accuracy_ = float(np.mean(val_pred == val_matrix.labels))
-            validation_s = time.perf_counter() - t_val
-
-            # --- Store state -------------------------------------------------
-            self.classes_ = self.classifier_.classes_
-            # Class registry: stable per-name ids at first sight (sorted at fit).
-            self.class_to_idx_ = {name: i for i, name in enumerate(self.classes_)}
-            self._stats = SufficientStatistics.from_features(train_matrix.features, train_matrix.labels)
-            self.sample_counts_ = dict(self._stats.class_counts)
-
-        resolved_config = cfg.copy(projection_dim=cfg._resolved_projection_dim(self.feature_dim_, len(train_matrix.class_names)))
-        # Remember whether projection_dim was user-pinned (vs auto-resolved), so
-        # continual updates can grow the auto cap as classes arrive.
-        self.metadata_["projection_dim_pinned"] = cfg.projection_dim is not None
-        timings = {
-            "feature_extraction_s": round(feature_extraction_s, 4),
-            "projection_s": round(projection_s, 4),
-            "adaptation_s": round(adaptation_s, 4),
-            "validation_s": round(validation_s, 4),
-            "total_s": round(time.perf_counter() - t_total, 4),
+        # --- Snapshot current fitted state for transactional recovery ----
+        _prev = {
+            "state": self._state,
+            "classes_": self.classes_,
+            "class_to_idx_": self.class_to_idx_,
+            "feature_dim_": self.feature_dim_,
+            "backbone_": self.backbone_,
+            "backbone_name_": self.backbone_name_,
+            "projection_": self.projection_,
+            "classifier_": self.classifier_,
+            "finetuned_model_": self.finetuned_model_,
+            "validation_accuracy_": self.validation_accuracy_,
+            "selection_result_": self.selection_result_,
+            "_stats": self._stats,
+            "sample_counts_": self.sample_counts_,
+            "metadata_": dict(self.metadata_),
+            "history_": dict(self.history_),
         }
-        if selection is not None:
-            timings["selection_s"] = round(selection.timings.get("selection_s", 0.0), 4)
-            timings["refit_s"] = round(selection.refit_s, 4)
-        self.metadata_ = {
-            "dataset": str(Path(dataset).resolve()),
-            "layout": layout.kind,
-            "n_train": int(train_matrix.n_samples),
-            "n_val": int(val_matrix.n_samples),
-            "feature_dim": self.feature_dim_,
-            "feature_cache": "hit" if train_hit else "miss",
-            "backbone_id": backbone_id,
-            "dataset_identity": train_ds.identity,
-            "split_seed": cfg.seed,
-            "val_fraction": cfg.val_fraction,
-            "config": resolved_config.to_dict(),
-            "timings": timings,
-        }
-        if selection is not None:
-            self.metadata_["selection"] = selection.to_dict()
-        self.history_["fit"] = {
-            "validation_accuracy": self.validation_accuracy_,
-            "timings": self.metadata_["timings"],
-            "cache": self.metadata_["feature_cache"],
-        }
-        if selection is not None:
-            self.history_["fit"]["selection"] = selection.to_dict()
-        self._state = "fitted"
-        self._print_fit_summary(
-            train_matrix, train_hit, time.perf_counter() - t_total, selection=selection
-        )
-        return self
+
+        try:
+            # --- Auto backbone selection (v0.7, §12, §54) ---------------------
+            # Reset any stale selection from a previous fit("auto") so that a
+            # subsequent fit("resnet18") does not expose stale selection metadata.
+            self.selection_result_ = None
+            selection: Optional[SelectionResult] = None
+            if cfg.backbone == "auto":
+                selection = self.select_backbone(dataset, top_k=2)
+                self.selection_result_ = selection
+                cfg = cfg.copy(backbone=selection.selected)
+
+            # --- Backbone ----------------------------------------------------
+            self.backbone_name_ = cfg.backbone
+            backbone, feature_dim = get_backbone(cfg.backbone)
+            self.backbone_ = backbone
+            self.feature_dim_ = int(feature_dim)
+            # A fresh analytic fit discards any previous fine-tuned state.
+            self.finetuned_model_ = None
+            backbone_id = backbone_identity(cfg.backbone)
+
+            # --- Feature extraction (cached) ---------------------------------
+            t_feat = time.perf_counter()
+            extractor = FeatureExtractor(
+                backbone,
+                device=cfg.device,
+                input_size=cfg.input_size,
+                batch_size=cfg.batch_size,
+                num_workers=cfg.num_workers,
+                backbone_id=backbone_id,
+            )
+            cache = FeatureCache(cfg.cache_dir)
+
+            if layout.kind == "explicit":
+                train_matrix, train_hit = self._extract(extractor, cache, train_ds, cfg)
+                val_matrix, val_hit = self._extract(extractor, cache, val_ds, cfg)
+                img_train, img_val = train_ds, val_ds
+                # The scheduler's refinement rung needs the same preprocessing.
+                if img_train.transform is None:
+                    img_train.transform = get_transform(cfg.input_size)
+            else:
+                full_matrix, full_hit = self._extract(extractor, cache, train_ds, cfg)
+                train_idx, val_idx = stratified_split(
+                    full_matrix.sample_ids,
+                    full_matrix.labels,
+                    fractions=(1.0 - cfg.val_fraction, cfg.val_fraction),
+                    seed=cfg.seed,
+                )
+                _validate_split_sizes(train_idx, val_idx, context="fit")
+                train_matrix = self._slice_matrix(full_matrix, train_idx)
+                val_matrix = self._slice_matrix(full_matrix, val_idx)
+                train_hit = val_hit = full_hit
+                full_ds = layout.train
+                if full_ds.transform is None:
+                    full_ds.transform = get_transform(cfg.input_size)
+                img_train = Subset(full_ds, train_idx)
+                img_val = Subset(full_ds, val_idx)
+            feature_extraction_s = time.perf_counter() - t_feat
+
+            if scheduled:
+                result = self._fit_scheduled(
+                    train_matrix,
+                    val_matrix,
+                    img_train,
+                    img_val,
+                    cfg,
+                    layout,
+                    backbone_id,
+                    train_hit,
+                    dataset=dataset,
+                    train_ds=train_ds,
+                    target_accuracy=target_accuracy,
+                    max_time_seconds=max_time_seconds,
+                    t_total=t_total,
+                    feature_extraction_s=feature_extraction_s,
+                    progress=progress,
+                    selection=selection,
+                )
+                return result
+
+            # --- Fit projection / classifier ----------------------------------
+            # With auto selection (v0.7) the winner was already validated during
+            # selection; it is refit on train + validation (V3 41.2) instead of
+            # the train-only fit below.
+            if selection is not None:
+                self._install_selected_winner(selection, train_matrix, val_matrix, cfg)
+                projection_s = adaptation_s = validation_s = 0.0
+            else:
+                t_proj = time.perf_counter()
+                n_classes = len(train_matrix.class_names)
+                dim = cfg._resolved_projection_dim(self.feature_dim_, n_classes)
+                self.projection_ = make_projection(
+                    whitening=cfg.whitening,
+                    projection_dim=dim,
+                    floor_ratio=cfg.floor_ratio,
+                    eigenvalue_floor=cfg.eigenvalue_floor,
+                    shrinkage=cfg.shrinkage,
+                    shrinkage_alpha=cfg.shrinkage_alpha,
+                )
+                if self.projection_ is not None:
+                    self.projection_.fit(train_matrix.features, train_matrix.labels)
+                projection_s = time.perf_counter() - t_proj
+
+                # --- Fit analytic classifier ------------------------------------
+                t_adapt = time.perf_counter()
+                train_features = self._project(train_matrix.features)
+                self.classifier_ = AnalyticRidge(lambda_reg=cfg.regularization)
+                self.classifier_.fit(train_features, train_matrix.labels)
+                adaptation_s = time.perf_counter() - t_adapt
+
+                # --- Validate on the validation split ---------------------------
+                t_val = time.perf_counter()
+                val_features = self._project(val_matrix.features)
+                val_pred = self.classifier_.predict(val_features)
+                self.validation_accuracy_ = float(np.mean(val_pred == val_matrix.labels))
+                validation_s = time.perf_counter() - t_val
+
+                # --- Store state -------------------------------------------------
+                self.classes_ = self.classifier_.classes_
+                # Class registry: stable per-name ids at first sight (sorted at fit).
+                self.class_to_idx_ = {name: i for i, name in enumerate(self.classes_)}
+                self._stats = SufficientStatistics.from_features(train_matrix.features, train_matrix.labels)
+                self.sample_counts_ = dict(self._stats.class_counts)
+
+            resolved_config = cfg.copy(projection_dim=cfg._resolved_projection_dim(self.feature_dim_, len(train_matrix.class_names)))
+            # Remember whether projection_dim was user-pinned (vs auto-resolved), so
+            # continual updates can grow the auto cap as classes arrive.
+            self.metadata_["projection_dim_pinned"] = cfg.projection_dim is not None
+            timings = {
+                "feature_extraction_s": round(feature_extraction_s, 4),
+                "projection_s": round(projection_s, 4),
+                "adaptation_s": round(adaptation_s, 4),
+                "validation_s": round(validation_s, 4),
+                "total_s": round(time.perf_counter() - t_total, 4),
+            }
+            if selection is not None:
+                timings["selection_s"] = round(selection.timings.get("selection_s", 0.0), 4)
+                timings["refit_s"] = round(selection.refit_s, 4)
+            self.metadata_ = {
+                "dataset": str(Path(dataset).resolve()),
+                "layout": layout.kind,
+                "n_train": int(train_matrix.n_samples),
+                "n_val": int(val_matrix.n_samples),
+                "feature_dim": self.feature_dim_,
+                "feature_cache": "hit" if train_hit else "miss",
+                "backbone_id": backbone_id,
+                "dataset_identity": train_ds.identity,
+                "split_seed": cfg.seed,
+                "val_fraction": cfg.val_fraction,
+                "config": resolved_config.to_dict(),
+                "timings": timings,
+            }
+            if selection is not None:
+                self.metadata_["selection"] = selection.to_dict()
+            self.history_["fit"] = {
+                "validation_accuracy": self.validation_accuracy_,
+                "timings": self.metadata_["timings"],
+                "cache": self.metadata_["feature_cache"],
+            }
+            if selection is not None:
+                self.history_["fit"]["selection"] = selection.to_dict()
+            self._state = "fitted"
+            self._print_fit_summary(
+                train_matrix, train_hit, time.perf_counter() - t_total, selection=selection
+            )
+            return self
+        except Exception:
+            # Transactional rollback: restore the pre-fit state so the model
+            # remains valid (fitted or new) rather than half-mutated.
+            for attr, val in _prev.items():
+                setattr(self, attr, val)
+            raise
 
     # ------------------------------------------------------------------
     # Target / time-budget fit (v0.6, Master spec §29-30)
@@ -785,6 +827,11 @@ class Vyntri:
 
         # Accept either an explicit test folder or a plain folder-per-class set.
         layout = detect_layout(test_dataset)
+        if layout.kind == "explicit" and layout.test is None:
+            raise EvaluationError(
+                f"Explicit dataset at {test_dataset} has no test/ directory. "
+                "Provide a test/ folder or evaluate against a single class-folder layout."
+            )
         test_ds = layout.test if layout.kind == "explicit" else layout.train
         unknown = sorted(set(test_ds.class_names) - set(self.classes_.tolist()))
         if unknown:
@@ -914,15 +961,18 @@ class Vyntri:
     # ------------------------------------------------------------------
     def summary(self) -> str:
         """Human-readable summary of configuration and fitted state."""
+        # Use fitted config when available (authoritative), fall back to
+        # current config for unfitted models.
+        cfg = self._fitted_config() if self.state in _FITTED_STATES else self.config
         lines = ["Vyntri", f"State: {self.state}"]
         if self.metadata_.get("selection"):
             lines.append(f"Backbone: auto -> {self.backbone_name_} (selected)")
         else:
-            lines.append(f"Backbone: {self.config.backbone}")
-        lines.append(f"Whitening: {self.config.whitening}")
-        lines.append(f"Shrinkage: {self.config.shrinkage} (alpha={self.config.shrinkage_alpha})")
-        lines.append(f"Regularization: {self.config.regularization}")
-        lines.append(f"Seed: {self.config.seed}")
+            lines.append(f"Backbone: {cfg.backbone}")
+        lines.append(f"Whitening: {cfg.whitening}")
+        lines.append(f"Shrinkage: {cfg.shrinkage} (alpha={cfg.shrinkage_alpha})")
+        lines.append(f"Regularization: {cfg.regularization}")
+        lines.append(f"Seed: {cfg.seed}")
         if self.state in _FITTED_STATES:
             lines.append(f"Classes: {len(self.classes_)} ({', '.join(map(str, self.classes_))})")
             lines.append(f"Feature dimension: {self.feature_dim_}")
@@ -971,7 +1021,7 @@ class Vyntri:
         """Persist the fitted model. Returns the path written."""
         _require_fitted(self)
         state = {
-            "config": self.config.to_dict(),
+            "config": self._fitted_config().to_dict(),
             "classes_": list(self.classes_),
             "class_to_idx_": self.class_to_idx_,
             "feature_dim_": self.feature_dim_,
@@ -1064,8 +1114,14 @@ class Vyntri:
         return model
 
     def clear_cache(self) -> int:
-        """Delete all cached features for this model's cache directory."""
-        return FeatureCache(self.config.cache_dir).clear()
+        """Delete all cached features for this model's cache directory.
+
+        Uses the fitted configuration's cache_dir when the model is fitted,
+        so changing ``model.config.cache_dir`` after fitting does not
+        accidentally clear a different directory.
+        """
+        cfg = self._fitted_config() if self.state in _FITTED_STATES else self.config
+        return FeatureCache(cfg.cache_dir).clear()
 
     # ------------------------------------------------------------------
     # Continual learning (v0.2, Master spec §25-27, §49)
@@ -1136,56 +1192,76 @@ class Vyntri:
         classes_before = list(self.classes_)
         new_classes = sorted(set(matrix.labels.tolist()) - set(classes_before))
 
-        # --- Accumulate statistics and refit projection --------------------
-        self._stats.add(matrix.features, matrix.labels)
-        t_proj = time.perf_counter()
-        if self.projection_ is not None:
-            # The projection cap must grow with the class count, exactly as a
-            # joint refit would: FK can keep at most C-1 discriminative
-            # directions, and the initial fit was capped for the smaller C.
-            # (If the user pinned projection_dim, that pin is respected.)
-            pinned = self.metadata_.get("projection_dim_pinned", False)
-            if pinned:
-                cap = cfg.projection_dim
-            else:
-                cap = min(128, self.feature_dim_, len(self._stats.classes) - 1)
-            self.projection_.projection_dim = max(1, int(cap))
-            self.projection_.fit_from_statistics(
-                self._stats.xtx,
-                self._stats.class_sums,
-                self._stats.class_counts,
-                self._stats.n,
-                dtype=matrix.features.dtype,
+        # --- Snapshot for transactional rollback ---------------------------
+        _prev_stats = self._stats.copy()
+        _prev_projection = self.projection_
+        _prev_classifier = self.classifier_
+        _prev_classes = self.classes_
+        _prev_class_to_idx = dict(self.class_to_idx_)
+        _prev_sample_counts = dict(self.sample_counts_)
+        _prev_validation_accuracy = self.validation_accuracy_
+
+        try:
+            # --- Accumulate statistics and refit projection --------------------
+            self._stats.add(matrix.features, matrix.labels)
+            t_proj = time.perf_counter()
+            if self.projection_ is not None:
+                # The projection cap must grow with the class count, exactly as a
+                # joint refit would: FK can keep at most C-1 discriminative
+                # directions, and the initial fit was capped for the smaller C.
+                # (If the user pinned projection_dim, that pin is respected.)
+                pinned = self.metadata_.get("projection_dim_pinned", False)
+                if pinned:
+                    cap = cfg.projection_dim
+                else:
+                    cap = min(128, self.feature_dim_, len(self._stats.classes) - 1)
+                self.projection_.projection_dim = max(1, int(cap))
+                self.projection_.fit_from_statistics(
+                    self._stats.xtx,
+                    self._stats.class_sums,
+                    self._stats.class_counts,
+                    self._stats.n,
+                    dtype=matrix.features.dtype,
+                )
+            projection_s = time.perf_counter() - t_proj
+
+            # --- Refit classifier from statistics ------------------------------
+            t_adapt = time.perf_counter()
+            W = None if self.projection_ is None else self.projection_.W
+            mean = (
+                np.zeros(self.feature_dim_)
+                if self.projection_ is None
+                else self.projection_.mean_
             )
-        projection_s = time.perf_counter() - t_proj
+            gram = self._stats.projected_gram(W, mean)
+            sums = self._stats.projected_class_sums(W, mean)
+            self.classifier_ = AnalyticRidge(lambda_reg=cfg.regularization)
+            self.classifier_.fit_from_statistics(gram, sums, self._stats.classes.tolist())
+            adaptation_s = time.perf_counter() - t_adapt
 
-        # --- Refit classifier from statistics ------------------------------
-        t_adapt = time.perf_counter()
-        W = None if self.projection_ is None else self.projection_.W
-        mean = (
-            np.zeros(self.feature_dim_)
-            if self.projection_ is None
-            else self.projection_.mean_
-        )
-        gram = self._stats.projected_gram(W, mean)
-        sums = self._stats.projected_class_sums(W, mean)
-        self.classifier_ = AnalyticRidge(lambda_reg=cfg.regularization)
-        self.classifier_.fit_from_statistics(gram, sums, self._stats.classes.tolist())
-        adaptation_s = time.perf_counter() - t_adapt
+            # --- In-sample accuracy on the update batch ------------------------
+            pred = self.classifier_.predict(self._project(matrix.features))
+            in_sample = float(np.mean(pred == matrix.labels))
 
-        # --- In-sample accuracy on the update batch ------------------------
-        pred = self.classifier_.predict(self._project(matrix.features))
-        in_sample = float(np.mean(pred == matrix.labels))
-
-        # --- Update class registry (stable ids, new classes get new ids) ---
-        next_id = (max(self.class_to_idx_.values()) + 1) if self.class_to_idx_ else 0
-        for c in new_classes:
-            self.class_to_idx_[c] = next_id
-            next_id += 1
-        self.classes_ = self.classifier_.classes_
-        self.sample_counts_ = dict(self._stats.class_counts)
-        # Fit-time validation accuracy is no longer meaningful after an update.
-        self.validation_accuracy_ = None
+            # --- Update class registry (stable ids, new classes get new ids) ---
+            next_id = (max(self.class_to_idx_.values()) + 1) if self.class_to_idx_ else 0
+            for c in new_classes:
+                self.class_to_idx_[c] = next_id
+                next_id += 1
+            self.classes_ = self.classifier_.classes_
+            self.sample_counts_ = dict(self._stats.class_counts)
+            # Fit-time validation accuracy is no longer meaningful after an update.
+            self.validation_accuracy_ = None
+        except Exception:
+            # Transactional rollback: restore pre-update state.
+            self._stats = _prev_stats
+            self.projection_ = _prev_projection
+            self.classifier_ = _prev_classifier
+            self.classes_ = _prev_classes
+            self.class_to_idx_ = _prev_class_to_idx
+            self.sample_counts_ = _prev_sample_counts
+            self.validation_accuracy_ = _prev_validation_accuracy
+            raise
 
         total_s = time.perf_counter() - t_total
         update_record = {
@@ -1288,6 +1364,7 @@ class Vyntri:
                 fractions=(1.0 - cfg.val_fraction, cfg.val_fraction),
                 seed=cfg.seed,
             )
+            _validate_split_sizes(train_idx, val_idx, context="fine_tune")
             train_ds = Subset(full, train_idx)
             val_ds = Subset(full, val_idx)
 

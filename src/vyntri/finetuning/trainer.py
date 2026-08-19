@@ -67,6 +67,9 @@ def train_finetuned(
     restored.
     """
     device = device or torch.device("cpu")
+    # Move the entire candidate model (backbone + head) to the target device
+    # before training.  The head is created on CPU by build_finetuned_model.
+    model = model.to(device)
     torch.manual_seed(seed)
     np.random.seed(seed)
 

@@ -125,3 +125,12 @@ class SufficientStatistics:
             class_sums={k: np.asarray(v, dtype=np.float64) for k, v in data["class_sums"].items()},
             class_counts={k: int(v) for k, v in data["class_counts"].items()},
         )
+
+    def copy(self) -> "SufficientStatistics":
+        """Deep copy of the statistics (for transactional rollback)."""
+        return SufficientStatistics(
+            n=self.n,
+            xtx=self.xtx.copy(),
+            class_sums={k: v.copy() for k, v in self.class_sums.items()},
+            class_counts=dict(self.class_counts),
+        )

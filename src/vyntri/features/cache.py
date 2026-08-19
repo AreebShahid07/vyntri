@@ -20,8 +20,28 @@ import numpy as np
 from ..exceptions import CacheError
 
 # Bump when the cache file layout or provenance semantics change.
-CACHE_SCHEMA_VERSION = 1
+CACHE_SCHEMA_VERSION = 2  # v2: Unicode arrays (no pickle), mtime_ns fingerprint
 EXTRACTOR_VERSION = "1"
+
+
+def _save_string_array(path: Path, arr: np.ndarray) -> None:
+    """Save a string array as Unicode .npy (no pickle required)."""
+    arr = np.asarray(arr)
+    if arr.dtype.kind in ("U", "S", "O"):
+        # Convert object/byte strings to Unicode; handle scalars.
+        flat = np.asarray([str(x) for x in arr.flat], dtype="<U256")
+        arr = flat.reshape(arr.shape)
+    np.save(path, arr)
+
+
+def _load_string_array(path: Path) -> np.ndarray:
+    """Load a string array, trying no-pickle first (v2), falling back to
+    pickle for legacy v1 caches."""
+    try:
+        return np.load(path, allow_pickle=False)
+    except ValueError:
+        # Legacy v1 cache stored object-dtype arrays with pickle.
+        return np.load(path, allow_pickle=True)
 
 # Cache file layout version marker inside metadata (double protection).
 _CACHE_SCHEMA_KEY = "cache_schema_version"
@@ -94,8 +114,15 @@ class FeatureCache:
     def path_for(self, key: str) -> Path:
         return self.features_dir / key
 
+    _REQUIRED_ARRAYS = ("features.npy", "labels.npy", "sample_ids.npy", "class_names.npy")
+
     def contains(self, key: str) -> bool:
-        return (self.path_for(key) / "metadata.json").is_file()
+        """True only when the entry directory has metadata + every required array."""
+        entry = self.path_for(key)
+        meta = entry / "metadata.json"
+        if not meta.is_file():
+            return False
+        return all((entry / f).is_file() for f in self._REQUIRED_ARRAYS)
 
     def get(self, key: str) -> Optional[FeatureMatrix]:
         """Return the cached FeatureMatrix, or None on miss/corruption."""
@@ -108,9 +135,22 @@ class FeatureCache:
             if metadata.get(_CACHE_SCHEMA_KEY) != CACHE_SCHEMA_VERSION:
                 return None  # stale schema: treat as a miss
             features = np.load(entry / "features.npy", mmap_mode=None)
-            labels = np.load(entry / "labels.npy", allow_pickle=True)
-            sample_ids = np.load(entry / "sample_ids.npy", allow_pickle=True)
-            class_names = np.load(entry / "class_names.npy", allow_pickle=True)
+            labels = _load_string_array(entry / "labels.npy")
+            sample_ids = _load_string_array(entry / "sample_ids.npy")
+            class_names = _load_string_array(entry / "class_names.npy")
+            # --- integrity checks ----------------------------------------
+            if features.ndim != 2:
+                return None
+            if len(features) != len(labels):
+                return None
+            if len(features) != len(sample_ids):
+                return None
+            meta_fd = int(metadata.get("feature_dim", -1))
+            if meta_fd != features.shape[1]:
+                return None
+            meta_n = int(metadata.get("n_samples", -1))
+            if meta_n != len(features):
+                return None
             matrix = FeatureMatrix(
                 features=features,
                 labels=labels,
@@ -120,9 +160,6 @@ class FeatureCache:
                 transform=metadata.get("transform", ""),
                 metadata=metadata,
             )
-            # Guard against a truncated/corrupt write: sizes must line up.
-            if matrix.n_samples != len(matrix.labels):
-                return None
             return matrix
         except Exception:
             return None
@@ -148,9 +185,9 @@ class FeatureCache:
                 json.dumps(metadata, indent=2, default=str), encoding="utf-8"
             )
             np.save(entry / "features.npy", matrix.features)
-            np.save(entry / "labels.npy", matrix.labels, allow_pickle=True)
-            np.save(entry / "sample_ids.npy", matrix.sample_ids, allow_pickle=True)
-            np.save(entry / "class_names.npy", matrix.class_names, allow_pickle=True)
+            _save_string_array(entry / "labels.npy", matrix.labels)
+            _save_string_array(entry / "sample_ids.npy", matrix.sample_ids)
+            _save_string_array(entry / "class_names.npy", matrix.class_names)
         except OSError as exc:
             raise CacheError(f"Could not write cache entry {key}: {exc}") from exc
         return entry

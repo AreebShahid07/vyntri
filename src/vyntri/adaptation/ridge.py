@@ -27,6 +27,10 @@ class AnalyticRidge:
     """Analytic (closed-form) ridge classifier on feature vectors."""
 
     def __init__(self, lambda_reg: float = 1e-4) -> None:
+        if lambda_reg <= 0:
+            raise AdaptationError(
+                f"lambda_reg must be > 0, got {lambda_reg}."
+            )
         self.lambda_reg = float(lambda_reg)
         self.W: Optional[np.ndarray] = None
         self.classes_: Optional[np.ndarray] = None

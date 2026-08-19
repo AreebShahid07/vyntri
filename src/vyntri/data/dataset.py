@@ -137,7 +137,7 @@ class FolderDataset:
             abs_path = self.root / rel_path
             try:
                 st = abs_path.stat()
-                lines.append(f"{rel_path}|{st.st_size}|{int(st.st_mtime)}")
+                lines.append(f"{rel_path}|{st.st_size}|{st.st_mtime_ns}")
             except OSError:
                 lines.append(f"{rel_path}|missing")
         digest = _sha256("\n".join(lines))
