@@ -805,9 +805,15 @@ class Vyntri:
     def _fit_analytic(self, features, labels, cfg, *, whitening, projection_dim=None, regularization=None):
         """Fit projection + analytic ridge on ``features`` (shared by the
         plain and scheduled fit paths). Returns ``(projection, classifier)``."""
+        n_classes = len(np.unique(labels))
+        dim = (
+            projection_dim
+            if projection_dim is not None
+            else cfg._resolved_projection_dim(int(features.shape[1]), n_classes)
+        )
         proj = make_projection(
             whitening=whitening,
-            projection_dim=projection_dim if projection_dim is not None else self.feature_dim_,
+            projection_dim=dim,
             floor_ratio=cfg.floor_ratio,
             eigenvalue_floor=cfg.eigenvalue_floor,
             shrinkage=cfg.shrinkage,
@@ -1154,6 +1160,53 @@ class Vyntri:
             model.finetuned_model_.load_state_dict(state_dict)
             if "finetune" not in model.metadata_:
                 model.metadata_["finetune"] = {"scope": finetuned.get("scope", "last_layer")}
+
+        # --- Validate artifact internal consistency ----------------------
+        if model.projection_ is not None and model.projection_.W is not None:
+            if model.projection_.W.shape[0] != model.feature_dim_:
+                raise SerializationError(
+                    f"Artifact projection input dim {model.projection_.W.shape[0]} "
+                    f"does not match backbone feature_dim {model.feature_dim_}."
+                )
+        if model.classifier_ is not None and model.classifier_.W is not None:
+            proj_dim = (
+                model.projection_.W.shape[1]
+                if model.projection_ is not None and model.projection_.W is not None
+                else model.feature_dim_
+            )
+            if model.classifier_.W.shape[0] != proj_dim:
+                raise SerializationError(
+                    f"Artifact classifier input dim {model.classifier_.W.shape[0]} "
+                    f"does not match projected dim {proj_dim}."
+                )
+            if model.classifier_.W.shape[1] != len(model.classes_):
+                raise SerializationError(
+                    f"Artifact classifier output dim {model.classifier_.W.shape[1]} "
+                    f"does not match n_classes {len(model.classes_)}."
+                )
+        if model.classifier_ is not None and model.classifier_.classes_ is not None:
+            if len(model.classifier_.classes_) != len(model.classes_):
+                raise SerializationError(
+                    f"Artifact classifier has {len(model.classifier_.classes_)} classes "
+                    f"but model has {len(model.classes_)}."
+                )
+
+        # Restore selection_result_ from metadata if present.
+        sel_meta = model.metadata_.get("selection")
+        if sel_meta is not None:
+            model.selection_result_ = SelectionResult(
+                candidates=sel_meta.get("candidates", []),
+                metric=sel_meta.get("metric", "logme"),
+                scores=sel_meta.get("scores", {}),
+                ranked=sel_meta.get("ranked", []),
+                top_k=sel_meta.get("top_k", 2),
+                validated=sel_meta.get("validated", []),
+                validation_accuracies=sel_meta.get("validation_accuracies", {}),
+                selected=sel_meta.get("selected", ""),
+                selected_accuracy=sel_meta.get("selected_accuracy", 0.0),
+                seed=sel_meta.get("seed", 42),
+            )
+
         return model
 
     def clear_cache(self) -> int:

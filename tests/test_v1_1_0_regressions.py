@@ -738,3 +738,90 @@ class Test113_AtomicCacheWrites:
         features_dir = cache.features_dir
         children = [p for p in features_dir.iterdir()]
         assert len(children) == 1  # only the "k" entry
+
+
+# ======================================================================
+# 1.1.4 — Compatibility and quality hardening
+# ======================================================================
+
+class Test114_ArtifactValidation:
+    def test_load_validates_projection_dim(self, tmp_path):
+        """Loaded artifact must have consistent projection/backbone dims."""
+        data = make_image_dataset(
+            tmp_path / "data", classes=("red", "green", "blue"), per_class=8
+        )
+        model = Vyntri(seed=0, num_workers=0).fit(str(data))
+        path = model.save(str(tmp_path / "model.vyntri"))
+        loaded = Vyntri.load(path)
+        # Projection W input dim must match feature_dim
+        if loaded.projection_ is not None and loaded.projection_.W is not None:
+            assert loaded.projection_.W.shape[0] == loaded.feature_dim_
+        # Classifier output dim must match n_classes
+        if loaded.classifier_ is not None and loaded.classifier_.W is not None:
+            assert loaded.classifier_.W.shape[1] == len(loaded.classes_)
+
+    def test_load_validates_classifier_vs_projection_dim(self, tmp_path):
+        """Classifier input dim must match projection output dim."""
+        data = make_image_dataset(
+            tmp_path / "data", classes=("red", "green", "blue"), per_class=8
+        )
+        model = Vyntri(seed=0, num_workers=0).fit(str(data))
+        path = model.save(str(tmp_path / "model.vyntri"))
+        loaded = Vyntri.load(path)
+        if loaded.classifier_ is not None and loaded.classifier_.W is not None:
+            proj_dim = (
+                loaded.projection_.W.shape[1]
+                if loaded.projection_ is not None and loaded.projection_.W is not None
+                else loaded.feature_dim_
+            )
+            assert loaded.classifier_.W.shape[0] == proj_dim
+
+    def test_load_validates_class_list_consistency(self, tmp_path):
+        """Classifier classes must match model classes after load."""
+        data = make_image_dataset(
+            tmp_path / "data", classes=("red", "green", "blue"), per_class=8
+        )
+        model = Vyntri(seed=0, num_workers=0).fit(str(data))
+        path = model.save(str(tmp_path / "model.vyntri"))
+        loaded = Vyntri.load(path)
+        if loaded.classifier_ is not None and loaded.classifier_.classes_ is not None:
+            assert len(loaded.classifier_.classes_) == len(loaded.classes_)
+
+
+class Test114_SelectionStateLoad:
+    def test_selection_result_restored_on_load(self, tmp_path):
+        """selection_result_ must be restored from metadata on load."""
+        data = make_image_dataset(
+            tmp_path / "data", classes=("red", "green", "blue"), per_class=8
+        )
+        model = Vyntri(seed=0, num_workers=0, backbone="auto")
+        model.fit(str(data), progress=False)
+        assert model.selection_result_ is not None
+        selected = model.selection_result_.selected
+        path = model.save(str(tmp_path / "model.vyntri"))
+        loaded = Vyntri.load(path)
+        assert loaded.selection_result_ is not None
+        assert loaded.selection_result_.selected == selected
+
+    def test_no_selection_when_not_auto(self, tmp_path):
+        """selection_result_ must be None when fit without auto."""
+        data = make_image_dataset(
+            tmp_path / "data", classes=("red", "green"), per_class=6
+        )
+        model = Vyntri(seed=0, num_workers=0).fit(str(data))
+        path = model.save(str(tmp_path / "model.vyntri"))
+        loaded = Vyntri.load(path)
+        assert loaded.selection_result_ is None
+
+
+class Test114_SLCEProjectionDimCap:
+    def test_slce_projection_dim_capped_in_fit_analytic(self, tmp_path):
+        """SLCE projection_dim should be capped like FK, not raw feature_dim."""
+        data = make_image_dataset(
+            tmp_path / "data", classes=("red", "green", "blue"), per_class=8
+        )
+        model = Vyntri(seed=0, num_workers=0, whitening="slce")
+        model.fit(str(data), progress=False)
+        # With 3 classes, effective rank should be <= min(128, feature_dim, 2)
+        assert model.projection_.effective_rank_ <= 2
+        assert model.projection_.W.shape[1] <= 2
