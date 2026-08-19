@@ -319,7 +319,7 @@ class Vyntri:
 
         # --- Snapshot current fitted state for transactional recovery ----
         _prev = {
-            "state": self._state,
+            "_state": self._state,
             "classes_": self.classes_,
             "class_to_idx_": self.class_to_idx_,
             "feature_dim_": self.feature_dim_,
