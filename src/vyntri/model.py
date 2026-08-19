@@ -128,6 +128,17 @@ class Vyntri:
         """One of ``"new" | "fitted" | "saved" | "loaded"``."""
         return self._state
 
+    def __repr__(self) -> str:
+        parts = [f"state={self.state!r}", f"backbone={self.config.backbone!r}"]
+        if self.state in _FITTED_STATES:
+            parts.append(f"classes={len(self.classes_)}")
+            if self.finetuned_model_ is not None:
+                ft = self.metadata_.get("finetune", {})
+                parts.append(f"finetuned(scope={ft.get('scope', '?')!r})")
+            elif self.projection_ is not None:
+                parts.append(f"projection={type(self.projection_).__name__}")
+        return f"Vyntri({', '.join(parts)})"
+
     # ------------------------------------------------------------------
     # Dataset analysis
     # ------------------------------------------------------------------
@@ -649,10 +660,12 @@ class Vyntri:
                 return np.asarray([class_pos[str(c)] for c in names], dtype=np.int64)
 
             train_loader = DataLoader(
-                img_train, batch_size=cfg.batch_size, shuffle=True, num_workers=0, drop_last=False
+                img_train, batch_size=cfg.batch_size, shuffle=True,
+                num_workers=cfg.num_workers, drop_last=False,
             )
             val_loader = DataLoader(
-                img_val, batch_size=cfg.batch_size, shuffle=False, num_workers=0
+                img_val, batch_size=cfg.batch_size, shuffle=False,
+                num_workers=cfg.num_workers,
             )
             out = train_finetuned(
                 finetuned,
@@ -891,7 +904,8 @@ class Vyntri:
             path = str(image)
             if not Path(path).is_file():
                 raise DatasetError(f"Image not found: {path}")
-            img = Image.open(path).convert("RGB")
+            with Image.open(path) as im:
+                img = im.convert("RGB")
         else:
             path = "<PIL image>"
             img = image.convert("RGB")
@@ -933,10 +947,39 @@ class Vyntri:
 
         labels: List[str] = []
         confidences: List[float] = []
-        for p in paths:
-            label, confidence = self._predict_image(Image.open(p).convert("RGB"))
-            labels.append(str(label))
-            confidences.append(float(confidence))
+        cfg = self._fitted_config()
+        device = self._device(cfg.device)
+        transform = get_transform(cfg.input_size)
+        batch_size = cfg.batch_size
+
+        for start in range(0, len(paths), batch_size):
+            batch_paths = paths[start : start + batch_size]
+            tensors: List[torch.Tensor] = []
+            for p in batch_paths:
+                with Image.open(p) as im:
+                    tensors.append(transform(im.convert("RGB")))
+            batch = torch.stack(tensors).to(device)
+
+            if self.finetuned_model_ is not None:
+                self.finetuned_model_.eval()
+                with torch.no_grad():
+                    logits = self.finetuned_model_(batch)
+                proba = torch.softmax(logits, dim=1).cpu().numpy()
+                for i in range(len(batch_paths)):
+                    idx = int(np.argmax(proba[i]))
+                    labels.append(str(self.classes_[idx]))
+                    confidences.append(float(proba[i, idx]))
+            else:
+                with torch.no_grad():
+                    feats = self.backbone_(batch).cpu().numpy().astype(cfg.dtype)
+                proj = self._project(feats)
+                logits = self.classifier_.decision_function(proj)
+                proba = np.exp(logits - logits.max(axis=1, keepdims=True))
+                proba = proba / proba.sum(axis=1, keepdims=True)
+                for i in range(len(batch_paths)):
+                    idx = int(np.argmax(proba[i]))
+                    labels.append(str(self.classes_[idx]))
+                    confidences.append(float(proba[i, idx]))
 
         result = BatchPredictionResult(
             paths=[str(p) for p in paths],
@@ -1387,11 +1430,12 @@ class Vyntri:
             self.backbone_, self.feature_dim_, len(self.classes_), scope
         )
         bsz = batch_size if batch_size is not None else cfg.batch_size
+        nw = cfg.num_workers
         train_loader = DataLoader(
-            train_ds, batch_size=bsz, shuffle=True, num_workers=0, drop_last=False
+            train_ds, batch_size=bsz, shuffle=True, num_workers=nw, drop_last=False,
         )
         val_loader = DataLoader(
-            val_ds, batch_size=bsz, shuffle=False, num_workers=0
+            val_ds, batch_size=bsz, shuffle=False, num_workers=nw,
         )
         out = train_finetuned(
             finetuned,

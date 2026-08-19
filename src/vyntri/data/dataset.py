@@ -110,7 +110,8 @@ class FolderDataset:
 
     def __getitem__(self, index: int):
         rel_path, class_idx = self._samples[index]
-        image = Image.open(self.root / rel_path).convert("RGB")
+        with Image.open(self.root / rel_path) as im:
+            image = im.convert("RGB")
         if self.transform is not None:
             image = self.transform(image)
         return image, self.class_names[class_idx], rel_path

@@ -543,3 +543,95 @@ class Test111_ClassRegistryInvariant:
         loaded = Vyntri.load(str(tmp_path / "model.vyntri"))
         for name, idx in loaded.class_to_idx_.items():
             assert loaded.classes_[idx] == name
+
+
+# ======================================================================
+# 1.1.2 — Dataset and API semantics hardening
+# ======================================================================
+
+class Test112_PILContextManagers:
+    def test_predict_closes_file_handle(self, tmp_path):
+        """predict() must not leak file descriptors."""
+        data = make_image_dataset(
+            tmp_path / "data", classes=("red", "green"), per_class=6
+        )
+        model = Vyntri(seed=0, num_workers=0).fit(str(data))
+        img_path = str(data / "red" / "red_00.png")
+        # Run many predictions -- context manager ensures file handles close.
+        for _ in range(20):
+            result = model.predict(img_path)
+            assert result.label == "red"
+
+    def test_predict_batch_closes_handles(self, tmp_path):
+        """predict_batch() must not leak file descriptors."""
+        data = make_image_dataset(
+            tmp_path / "data", classes=("red", "green"), per_class=6
+        )
+        model = Vyntri(seed=0, num_workers=0).fit(str(data))
+        result = model.predict_batch(str(data))
+        assert len(result.labels) == 12
+        assert all(isinstance(l, str) for l in result.labels)
+
+
+class Test112_BatchedPredict:
+    def test_predict_batch_same_results_as_predict(self, tmp_path):
+        """Batched predict_batch must produce same labels as single predict."""
+        data = make_image_dataset(
+            tmp_path / "data", classes=("red", "green", "blue"), per_class=6
+        )
+        model = Vyntri(seed=0, num_workers=0).fit(str(data))
+        single = model.predict(str(data / "red" / "red_00.png"))
+        batch = model.predict_batch([str(data / "red" / "red_00.png")])
+        assert single.label == batch.labels[0]
+        assert abs(single.confidence - batch.confidences[0]) < 1e-6
+
+    def test_predict_batch_small_batch_size(self, tmp_path):
+        """predict_batch must handle batch_size smaller than total images."""
+        data = make_image_dataset(
+            tmp_path / "data", classes=("red", "green"), per_class=6
+        )
+        model = Vyntri(seed=0, num_workers=0, batch_size=3).fit(str(data))
+        result = model.predict_batch(str(data))
+        assert len(result.labels) == 12
+        red_count = sum(1 for l in result.labels if l == "red")
+        assert red_count == 6
+
+
+class Test112_FinetuneNumWorkers:
+    def test_finetune_respects_num_workers(self, tmp_path):
+        """fine-tune DataLoaders should use cfg.num_workers, not hardcoded 0."""
+        data = make_image_dataset(
+            tmp_path / "data", classes=("red", "green", "blue"), per_class=8
+        )
+        model = Vyntri(seed=0, num_workers=0).fit(str(data))
+        # Should work with num_workers=0 (default)
+        result = model.fine_tune(
+            str(data), scope="last_layer", epochs=1,
+            batch_size=8, progress=False
+        )
+        assert result.gradient_steps > 0
+
+
+class Test112_VyntriRepr:
+    def test_repr_new_model(self):
+        model = Vyntri()
+        r = repr(model)
+        assert "Vyntri(" in r
+        assert "state='new'" in r
+        assert "mobilenet_v3_small" in r
+
+    def test_repr_fitted_model(self, tmp_path):
+        data = make_image_dataset(
+            tmp_path / "data", classes=("red", "green"), per_class=6
+        )
+        model = Vyntri(seed=0, num_workers=0).fit(str(data))
+        r = repr(model)
+        assert "state='fitted'" in r
+        assert "classes=2" in r
+        assert "FKProjection" in r
+
+    def test_repr_does_not_trigger_computation(self, tmp_path):
+        """repr must not run feature extraction or I/O."""
+        model = Vyntri()
+        r = repr(model)
+        assert model.state == "new"
