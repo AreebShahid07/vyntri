@@ -201,9 +201,16 @@ class FeatureCache:
             _save_string_array(tmp_dir / "class_names.npy", matrix.class_names)
             # Atomic rename: either the old entry or the new one exists,
             # never a half-written directory.
-            if entry.exists():
+            #
+            # On POSIX, os.replace() atomically replaces an existing
+            # directory. On Windows, os.replace() cannot overwrite a
+            # directory, so we remove first.
+            try:
+                os.replace(str(tmp_dir), str(entry))
+            except (OSError, FileNotFoundError):
+                # Windows path: remove old entry, then rename.
                 shutil.rmtree(entry, ignore_errors=True)
-            os.replace(str(tmp_dir), str(entry))
+                os.replace(str(tmp_dir), str(entry))
         except OSError as exc:
             shutil.rmtree(tmp_dir, ignore_errors=True)
             raise CacheError(f"Could not write cache entry {key}: {exc}") from exc
