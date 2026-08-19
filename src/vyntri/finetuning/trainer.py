@@ -70,6 +70,14 @@ def train_finetuned(
     # Move the entire candidate model (backbone + head) to the target device
     # before training.  The head is created on CPU by build_finetuned_model.
     model = model.to(device)
+
+    # Preserve the caller's global RNG state so fine-tuning does not
+    # silently destroy reproducibility downstream.
+    _np_state = np.random.get_state()
+    _torch_state = torch.random.get_rng_state()
+    _cuda_state = (
+        torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+    )
     torch.manual_seed(seed)
     np.random.seed(seed)
 
@@ -138,6 +146,12 @@ def train_finetuned(
 
     if best_state is not None:
         model.load_state_dict(best_state)
+
+    # Restore the caller's global RNG state.
+    np.random.set_state(_np_state)
+    torch.random.set_rng_state(_torch_state)
+    if _cuda_state is not None and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(_cuda_state)
 
     return {
         "best_val_acc": best_val_acc,

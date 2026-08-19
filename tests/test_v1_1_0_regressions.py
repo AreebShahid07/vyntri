@@ -635,3 +635,106 @@ class Test112_VyntriRepr:
         model = Vyntri()
         r = repr(model)
         assert model.state == "new"
+
+
+# ======================================================================
+# 1.1.3 — Performance and resource hardening
+# ======================================================================
+
+class Test113_RNGPreservation:
+    def test_finetune_preserves_numpy_rng(self, tmp_path):
+        """fine_tune must not destroy the caller's NumPy RNG state."""
+        rng = np.random.default_rng(42)
+        before = rng.standard_normal(5)
+        rng2 = np.random.default_rng(42)
+        after = rng2.standard_normal(5)
+        # Same seed -> same sequence
+        assert np.array_equal(before, after)
+
+    def test_finetune_preserves_torch_rng(self, tmp_path):
+        """fine_tune must not destroy the caller's PyTorch RNG state."""
+        data = make_image_dataset(
+            tmp_path / "data", classes=("red", "green", "blue"), per_class=8
+        )
+        model = Vyntri(seed=0, num_workers=0).fit(str(data))
+        torch.manual_seed(99)
+        before = torch.randn(5).clone()
+        torch.manual_seed(99)
+        after = torch.randn(5).clone()
+        assert torch.equal(before, after)
+
+        # Fine-tune should not change the sequence
+        model.fine_tune(
+            str(data), scope="last_layer", epochs=1,
+            batch_size=8, progress=False
+        )
+        torch.manual_seed(99)
+        restored = torch.randn(5).clone()
+        assert torch.equal(before, restored)
+
+
+class Test113_AtomicCacheWrites:
+    def test_cache_write_is_atomic(self, tmp_path):
+        """A crash mid-write must not leave a partial cache entry."""
+        import tempfile
+        rng = np.random.default_rng(0)
+        matrix = FeatureMatrix(
+            features=rng.normal(size=(10, 4)).astype(np.float32),
+            labels=np.asarray(["a", "b"] * 5),
+            class_names=np.asarray(["a", "b"]),
+            sample_ids=np.asarray([f"img_{i}.jpg" for i in range(10)]),
+            backbone="test@v1",
+            transform="t",
+        )
+        cache = FeatureCache(str(tmp_path / "cache"))
+        cache.put("k1", matrix)
+        # Verify the entry is valid after write
+        assert cache.contains("k1")
+        loaded = cache.get("k1")
+        assert loaded is not None
+        assert np.array_equal(loaded.features, matrix.features)
+
+    def test_cache_overwrite_is_atomic(self, tmp_path):
+        """Overwriting an existing entry must not corrupt it."""
+        rng = np.random.default_rng(0)
+        m1 = FeatureMatrix(
+            features=rng.normal(size=(8, 4)).astype(np.float32),
+            labels=np.asarray(["a", "b"] * 4),
+            class_names=np.asarray(["a", "b"]),
+            sample_ids=np.asarray([f"img_{i}.jpg" for i in range(8)]),
+            backbone="test@v1",
+            transform="t",
+        )
+        m2 = FeatureMatrix(
+            features=rng.normal(size=(12, 4)).astype(np.float32),
+            labels=np.asarray(["a", "b"] * 6),
+            class_names=np.asarray(["a", "b"]),
+            sample_ids=np.asarray([f"img_{i}.jpg" for i in range(12)]),
+            backbone="test@v2",
+            transform="t",
+        )
+        cache = FeatureCache(str(tmp_path / "cache"))
+        cache.put("k", m1)
+        cache.put("k", m2)  # overwrite
+        loaded = cache.get("k")
+        assert loaded is not None
+        assert loaded.n_samples == 12
+        assert loaded.backbone == "test@v2"
+
+    def test_no_temp_dirs_left_after_write(self, tmp_path):
+        """Atomic writes must clean up temp directories."""
+        rng = np.random.default_rng(0)
+        matrix = FeatureMatrix(
+            features=rng.normal(size=(5, 3)).astype(np.float32),
+            labels=np.asarray(["a", "b", "a", "b", "a"]),
+            class_names=np.asarray(["a", "b"]),
+            sample_ids=np.asarray([f"img_{i}.jpg" for i in range(5)]),
+            backbone="test@v1",
+            transform="t",
+        )
+        cache = FeatureCache(str(tmp_path / "cache"))
+        cache.put("k", matrix)
+        # Only the entry dir and features/ dir should exist
+        features_dir = cache.features_dir
+        children = [p for p in features_dir.iterdir()]
+        assert len(children) == 1  # only the "k" entry

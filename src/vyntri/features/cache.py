@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Optional
@@ -165,10 +167,19 @@ class FeatureCache:
             return None
 
     def put(self, key: str, matrix: FeatureMatrix) -> Path:
-        """Persist a FeatureMatrix under ``key``. Returns the entry directory."""
+        """Persist a FeatureMatrix under ``key``. Returns the entry directory.
+
+        Uses a temporary directory + atomic rename so a crash mid-write
+        never leaves an apparently-valid partial cache entry.
+        """
         entry = self.path_for(key)
+        tmp_dir = Path(
+            tempfile.mkdtemp(
+                prefix=f".{key[:8]}.",
+                dir=str(self.features_dir),
+            )
+        )
         try:
-            entry.mkdir(parents=True, exist_ok=True)
             metadata = dict(matrix.metadata)
             metadata.update(
                 {
@@ -181,14 +192,20 @@ class FeatureCache:
                     _CACHE_SCHEMA_KEY: CACHE_SCHEMA_VERSION,
                 }
             )
-            (entry / "metadata.json").write_text(
+            (tmp_dir / "metadata.json").write_text(
                 json.dumps(metadata, indent=2, default=str), encoding="utf-8"
             )
-            np.save(entry / "features.npy", matrix.features)
-            _save_string_array(entry / "labels.npy", matrix.labels)
-            _save_string_array(entry / "sample_ids.npy", matrix.sample_ids)
-            _save_string_array(entry / "class_names.npy", matrix.class_names)
+            np.save(tmp_dir / "features.npy", matrix.features)
+            _save_string_array(tmp_dir / "labels.npy", matrix.labels)
+            _save_string_array(tmp_dir / "sample_ids.npy", matrix.sample_ids)
+            _save_string_array(tmp_dir / "class_names.npy", matrix.class_names)
+            # Atomic rename: either the old entry or the new one exists,
+            # never a half-written directory.
+            if entry.exists():
+                shutil.rmtree(entry, ignore_errors=True)
+            os.replace(str(tmp_dir), str(entry))
         except OSError as exc:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
             raise CacheError(f"Could not write cache entry {key}: {exc}") from exc
         return entry
 
