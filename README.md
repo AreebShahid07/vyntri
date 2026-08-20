@@ -10,7 +10,7 @@ model.fit("./my-dataset")
 model.predict("./image.jpg")  # Prediction(label=cat, confidence=0.94)
 ```
 
-No GPU required. No training loops. No hyperparameters. **~4 seconds** on warm cache.
+No GPU required. No training loops. Useful defaults require little or no tuning. **~4 seconds** on warm cache.
 
 ---
 
@@ -36,10 +36,10 @@ No GPU required. No training loops. No hyperparameters. **~4 seconds** on warm c
 | **Time to first prediction** | Minutes to hours | ~4 seconds |
 | **Data needed** | Hundreds+ per class | Works with 10-50 per class |
 | **GPU required** | Essentially yes | No |
-| **Hyperparameters to tune** | Dozens | None |
-| **Overfitting risk** | High on small data | Mathematically bounded |
+| **Hyperparameters to tune** | Dozens | Few (sensible defaults) |
+| **Overfitting risk** | High on small data | Low (analytic, no gradient loops) |
 
-Vyntri replaces the training loop with analytic (closed-form) projection and classification. The result is **fast to fit**, **impossible to overfit**, and **works on small datasets** where traditional training fails.
+Vyntri replaces the training loop with analytic (closed-form) projection and classification. The result is **fast to fit**, **resistant to overfitting** (no gradient loops to memorize noise), and **works on small datasets** where traditional training fails.
 
 ---
 
@@ -80,7 +80,8 @@ print(result.confidence)  # 0.94
 ```python
 result = model.evaluate("./my-dataset")
 print(result.accuracy)    # 0.91
-print(result.report)      # Per-class precision/recall/F1
+print(result.macro_f1)    # Per-class F1 (macro-averaged)
+print(result.per_class)   # Per-class precision/recall/F1
 ```
 
 ### 4. Save and reload
@@ -111,10 +112,10 @@ Prediction
 
 Every step is **analytic** -- mathematically derived, not learned through gradient descent:
 
-- **No overfitting** -- mathematically bounded
+- **Low overfitting risk** -- analytic fitting avoids iterative gradient-based optimization
 - **No GPU needed** -- CPU matrix ops are fast enough
-- **No hyperparameters** -- math determines optimal settings
-- **Deterministic** -- same data always produces the same model
+- **Sensible defaults** -- few or no parameters to tune for common workflows
+- **Designed for determinism** -- analytic fitting on fixed data and config produces consistent results
 
 The pretrained backbone provides general visual features. Vyntri never modifies it -- it only learns the projection and classifier on top.
 
@@ -136,16 +137,16 @@ model.state              # "fitted", "fine_tuned", etc.
 ```python
 result = model.predict("./image.jpg")
 result.label            # cats
+result.label            # cats
 result.confidence       # 0.94
-result.all_scores       # {"cats": 0.94, "dogs": 0.04, "birds": 0.02}
 ```
 
 ### Batch predictions
 
 ```python
 results = model.predict_batch(["./img1.jpg", "./img2.jpg", "./img3.jpg"])
-for r in results:
-    print(r.label, r.confidence)
+for path, label, conf in zip(results.paths, results.labels, results.confidences):
+    print(f"{label}: {conf:.1%}")
 ```
 
 ### Inspect internals
@@ -163,42 +164,42 @@ model.validation_accuracy_
 ## Configuration
 
 ```python
-from vyntri import Vyntri, Config
+from vyntri import Vyntri
 
-config = Config(
+# All parameters can be passed directly as kwargs
+model = Vyntri(
     backbone="auto",
-    projection="auto",
-    target_accuracy=0.85,
+    whitening="fk",
+    shrinkage="diagonal",
     cache_dir="./vyntri-cache",
 )
-model = Vyntri(config=config)
 model.fit("./dataset")
 ```
 
 ```python
-Config.describe()  # Prints all available options with descriptions
+Config.describe()  # Returns structured docs for all parameters
 ```
 
 ### Key configuration groups
 
 | Group | Options | What they control |
 |---|---|---|
-| **Backbone** | backbone, backbone_batch_size | Feature extraction model |
-| **Projection** | projection, projection_dim, shrinkage | Dim reduction |
-| **Classifier** | classifier, lambda_reg | Classification |
-| **Validation** | val_fraction, target_accuracy | Validation and early stopping |
+| **Backbone** | backbone | Feature extraction model |
+| **Projection** | whitening, shrinkage, shrinkage_alpha, projection_dim | Dim reduction |
+| **Classifier** | regularization | Ridge classification strength |
+| **Validation** | val_fraction | Validation split fraction |
 | **Cache** | cache_dir, cache_enabled | Feature caching |
+| **Execution** | batch_size, num_workers, device, dtype | Runtime behavior |
 
 ---
 
 ## Custom Backbones
 
 ```python
-from torchvision import models
-from vyntri import Vyntri, Config
+from vyntri import Vyntri
 
-# Use a larger backbone
-model = Vyntri(config=Config(backbone=models.resnet50(weights="IMAGENET1K_V1")))
+# Use a larger backbone by name
+model = Vyntri(backbone="resnet50")
 model.fit("./dataset")
 ```
 
@@ -210,7 +211,7 @@ For the highest accuracy on your specific domain:
 
 ```python
 model.fit("./dataset")
-model.fine_tune(epochs=10, lr=1e-3, scope="last_layer")
+model.fine_tune("./dataset", epochs=10, lr=1e-3, scope="last_layer")
 ```
 
 | Scope | What unfreezes | When to use |
@@ -227,14 +228,16 @@ model.fine_tune(epochs=10, lr=1e-3, scope="last_layer")
 
 | Method | Description |
 |---|---|
-| Vyntri(config=None) | Create model instance |
-| model.fit(dataset_path, test_path=None) | Fit on dataset |
-| model.predict(image_path) | Classify single image |
-| model.predict_batch(image_paths) | Batch classify |
-| model.evaluate(dataset_path) | Evaluate on test set |
+| Vyntri(**kwargs) | Create model instance |
+| model.fit(dataset) | Fit on dataset |
+| model.predict(image) | Classify single image |
+| model.predict_batch(images) | Batch classify |
+| model.evaluate(dataset) | Evaluate on test set |
 | model.save(path) / Vyntri.load(path) | Serialize/deserialize |
-| model.fine_tune(epochs, lr, scope) | Optional fine-tuning |
-| model.analyze() | Report on model state |
+| model.fine_tune(dataset, scope, epochs, lr) | Optional fine-tuning |
+| model.update(dataset) | Add new data/classes |
+| model.analyze(dataset) | Inspect dataset |
+| model.select_backbone(dataset) | Auto-select backbone |
 | model.clear_cache() | Remove feature cache |
 
 | Property | Description |
@@ -275,10 +278,10 @@ model.update("./dataset-v2")  # Adds new data without forgetting
 ### Comparing backbones
 
 ```python
-from vyntri import Vyntri, Config
+from vyntri import Vyntri
 
 for name, bb in [("mobile", "mobilenet_v3_small"), ("resnet", "resnet50")]:
-    model = Vyntri(config=Config(backbone=bb))
+    model = Vyntri(backbone=bb)
     model.fit("./dataset")
     print(name, model.validation_accuracy_)
 ```
