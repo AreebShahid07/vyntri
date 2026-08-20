@@ -65,9 +65,11 @@ class FolderDataset:
     def __init__(
         self,
         root: str,
+        *,
         transform: Optional[Callable] = None,
         max_samples_per_class: Optional[int] = None,
         include_subdirs: bool = False,
+        sample_ids: Optional[Sequence[str]] = None,
     ) -> None:
         self.root = Path(root)
         if not self.root.is_dir():
@@ -85,22 +87,46 @@ class FolderDataset:
         self.class_names: List[str] = [p.name for p in entries]
         self.class_to_idx = {name: i for i, name in enumerate(self.class_names)}
 
-        self._samples: List[Tuple[str, int]] = []
+        all_samples: List[Tuple[str, int]] = []
         for class_dir in entries:
             paths = _iter_images(class_dir, include_subdirs)
             if max_samples_per_class is not None:
                 paths = paths[: max(0, max_samples_per_class)]
-            self._samples.extend(
+            all_samples.extend(
                 (p.relative_to(self.root).as_posix(), self.class_to_idx[class_dir.name])
                 for p in paths
             )
 
-        if not self._samples:
+        if not all_samples:
             raise DatasetError(f"No images found under {root}.")
+
+        # If sample_ids is provided, filter to only those samples.
+        if sample_ids is not None:
+            all_ids_map = {sid: idx for sid, idx in all_samples}
+            # Validate: no duplicates, all IDs must exist
+            seen: set = set()
+            for sid in sample_ids:
+                if sid in seen:
+                    raise DatasetError(f"Duplicate sample_id in subset: {sid}")
+                if sid not in all_ids_map:
+                    raise DatasetError(
+                        f"sample_id {sid!r} not found in dataset at {root}."
+                    )
+                seen.add(sid)
+            self._samples = [(sid, all_ids_map[sid]) for sid in sample_ids]
+        else:
+            self._samples = all_samples
 
         self._sample_ids = np.array([s[0] for s in self._samples], dtype=object)
         self._labels_idx = np.array([s[1] for s in self._samples], dtype=np.int64)
         self.identity = self._compute_identity()
+
+    @classmethod
+    def from_ids(
+        cls, root: str, sample_ids: Sequence[str], **kwargs
+    ) -> "FolderDataset":
+        """Create a FolderDataset subset by sample IDs (no physical copy)."""
+        return cls(root, sample_ids=sample_ids, **kwargs)
 
     # ------------------------------------------------------------------
     # Torch Dataset interface (used by the feature extractor)
