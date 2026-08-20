@@ -137,7 +137,6 @@ model.state              # "fitted", "fine_tuned", etc.
 ```python
 result = model.predict("./image.jpg")
 result.label            # cats
-result.label            # cats
 result.confidence       # 0.94
 ```
 
