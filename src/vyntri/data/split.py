@@ -171,8 +171,8 @@ class SplitResult:
         Training subset (logical, no file copy).
     val : FolderDataset or None
         Validation subset.  ``None`` for a two-way (train/test) split.
-    test : FolderDataset or None
-        Test subset.  ``None`` when ``test=0`` was requested.
+    test : FolderDataset
+        Test subset.
     seed : int
         Seed used for the deterministic split.
     fractions : dict
@@ -187,7 +187,7 @@ class SplitResult:
 
     train: "FolderDataset"
     val: Optional["FolderDataset"] = None
-    test: Optional["FolderDataset"] = None
+    test: "FolderDataset" = None  # always set in v1.2.0+
     seed: int = 42
     fractions: Dict[str, float] = field(default_factory=dict)
     counts: Dict[str, int] = field(default_factory=dict)
@@ -215,9 +215,10 @@ def split(
     val : float or None
         Fraction for the validation set.  When ``None`` (default), computed
         as ``1.0 - train - test``.  If the result is 0, a two-way
-        train/test split is created (no validation set).
+        train/test split is created (no validation set).  For v1.2.0,
+        ``test`` must always be positive.
     test : float
-        Fraction for the test set (default 0.2).
+        Fraction for the test set (default 0.2).  Must be > 0.
     seed : int
         Deterministic seed for the hash-based stratified split.
 
@@ -251,8 +252,8 @@ def split(
     # Validate fractions.
     if train <= 0:
         raise SplitError(f"train fraction must be > 0, got {train}")
-    if test < 0:
-        raise SplitError(f"test fraction must be >= 0, got {test}")
+    if test <= 0:
+        raise SplitError(f"test fraction must be > 0, got {test}")
     if val_resolved < 0:
         raise SplitError(
             f"Resulting val fraction is negative ({val_resolved:.4f}). "
@@ -267,18 +268,8 @@ def split(
 
     # Build fractions tuple for stratified_split (requires all > 0).
     has_val = val_resolved > 1e-12
-    has_test = test > 1e-12
 
-    if has_val and has_test:
-        fractions_list = [train, val_resolved, test]
-    elif has_test:
-        # Two-way: train + test
-        fractions_list = [train, test]
-    elif has_val:
-        # train + val (no test)
-        fractions_list = [train, val_resolved]
-    else:
-        raise SplitError("At least two of train/val/test must have positive fractions.")
+    fractions_list = [train, test] if not has_val else [train, val_resolved, test]
 
     # Run the deterministic split.
     fold_indices = stratified_split(
@@ -289,14 +280,7 @@ def split(
     )
 
     # Map fold indices to split names.
-    if has_val and has_test:
-        split_names = ["train", "val", "test"]
-    elif has_test:
-        split_names = ["train", "test"]
-    elif has_val:
-        split_names = ["train", "val"]
-    else:
-        split_names = ["train"]
+    split_names = ["train", "test"] if not has_val else ["train", "val", "test"]
 
     fold_map: Dict[str, np.ndarray] = {}
     for name, idx_array in zip(split_names, fold_indices):
@@ -307,14 +291,12 @@ def split(
     train_ds = FolderDataset.from_ids(str(full_ds.root), train_ids)
 
     val_ds = None
-    if has_val and "val" in fold_map:
+    if has_val:
         val_ids = full_ds.sample_ids[fold_map["val"]].tolist()
         val_ds = FolderDataset.from_ids(str(full_ds.root), val_ids)
 
-    test_ds = None
-    if has_test and "test" in fold_map:
-        test_ids = full_ds.sample_ids[fold_map["test"]].tolist()
-        test_ds = FolderDataset.from_ids(str(full_ds.root), test_ids)
+    test_ids = full_ds.sample_ids[fold_map["test"]].tolist()
+    test_ds = FolderDataset.from_ids(str(full_ds.root), test_ids)
 
     # Build manifest with full provenance.
     manifest = split_manifest(
@@ -326,18 +308,14 @@ def split(
     )
 
     # Build fractions dict.
-    fracs: Dict[str, float] = {"train": train}
+    fracs: Dict[str, float] = {"train": train, "test": test}
     if has_val:
         fracs["val"] = val_resolved
-    if has_test:
-        fracs["test"] = test
 
     # Build counts dict.
-    counts: Dict[str, int] = {"train": len(train_ds)}
+    counts: Dict[str, int] = {"train": len(train_ds), "test": len(test_ds)}
     if val_ds is not None:
         counts["val"] = len(val_ds)
-    if test_ds is not None:
-        counts["test"] = len(test_ds)
 
     return SplitResult(
         train=train_ds,

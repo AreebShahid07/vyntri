@@ -49,8 +49,11 @@ def test_split_fractions_validation(tiny_dataset):
     with pytest.raises(SplitError, match="negative"):
         split(str(tiny_dataset), train=0.5, test=0.6)
     # Negative test
-    with pytest.raises(SplitError, match="must be >= 0"):
+    with pytest.raises(SplitError, match="must be > 0"):
         split(str(tiny_dataset), train=0.8, test=-0.1)
+    # Zero test
+    with pytest.raises(SplitError, match="must be > 0"):
+        split(str(tiny_dataset), train=0.8, test=0.0)
     # Zero train
     with pytest.raises(SplitError, match="must be > 0"):
         split(str(tiny_dataset), train=0.0, test=0.2)
@@ -307,3 +310,47 @@ def test_fit_path_deprecation_warning(tiny_dataset):
             dep = [x for x in w if issubclass(x.category, DeprecationWarning)]
             assert len(dep) >= 1
             assert "deprecated" in str(dep[0].message).lower()
+
+
+# ------------------------------------------------------------------
+# Scheduled fit with SplitResult
+# ------------------------------------------------------------------
+
+
+def test_fit_scheduled_accepts_split_result(tiny_dataset):
+    """fit(SplitResult, target_accuracy=...) routes to _fit_scheduled."""
+    from unittest.mock import patch
+    from vyntri.model import Vyntri
+
+    s = split(str(tiny_dataset))
+    model = Vyntri()
+    train_matrix = _make_mock_matrix(s.train)
+    val_matrix = _make_mock_matrix(s.val)
+    with patch.object(model, "_extract") as mock_extract, \
+         patch.object(model, "_fit_scheduled") as mock_sched:
+        mock_extract.side_effect = [(train_matrix, False), (val_matrix, False)]
+        model.fit(s, target_accuracy=0.99)
+    # _fit_scheduled should have been called (target_accuracy triggers it)
+    assert mock_sched.called
+    call_args, call_kwargs = mock_sched.call_args
+    # train_matrix is the first positional arg
+    assert call_args[0] is train_matrix
+
+
+# ------------------------------------------------------------------
+# Auto backbone without validation raises
+# ------------------------------------------------------------------
+
+
+def test_fit_auto_backbone_without_validation_raises(tiny_dataset):
+    """backbone='auto' with SplitResult.val=None must raise DatasetError."""
+    from unittest.mock import patch
+    from vyntri.model import Vyntri
+
+    # Two-way split: no val
+    s = split(str(tiny_dataset), train=0.8, test=0.2)
+    assert s.val is None
+    model = Vyntri(backbone="auto")
+    with pytest.raises(Exception):
+        # Auto backbone needs validation; should fail without val
+        model.fit(s)
