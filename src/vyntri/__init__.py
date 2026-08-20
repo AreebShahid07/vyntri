@@ -7,7 +7,8 @@ Rapid analytic adaptation of pretrained vision representations, CPU-first.
     model = Vyntri()
     model.fit("./dataset")
     print(model.evaluate("./test").accuracy)
-    model.predict("./image.jpg")
+    pred = model.predict("./image.jpg")
+    print(pred.label, pred.confidence)
 
 Research foundation lives in the separate ``vyntri-research`` repository.
 """

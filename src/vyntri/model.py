@@ -125,8 +125,18 @@ class Vyntri:
     # ------------------------------------------------------------------
     @property
     def state(self) -> str:
-        """One of ``"new" | "fitted" | "saved" | "loaded"``."""
+        """One of ``"new" | "fitted" | "updated" | "fine_tuned" | "saved" | "loaded"``."""
         return self._state
+
+    @property
+    def fitted_config(self) -> Config:
+        """The resolved config the model was fitted with (authoritative).
+
+        Reporting, evaluation, and serialization use this config rather
+        than the mutable ``self.config``.  For unfitted models, falls back
+        to ``self.config``.
+        """
+        return self._fitted_config()
 
     def __repr__(self) -> str:
         parts = [f"state={self.state!r}", f"backbone={self.config.backbone!r}"]
