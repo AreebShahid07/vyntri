@@ -4,13 +4,15 @@
 
 ```python
 from vyntri import Vyntri
+from vyntri.data import split
 
+s = split("./my-dataset", train=0.7, test=0.2, seed=42)
 model = Vyntri()
-model.fit("./my-dataset")
+model.fit(s)
 model.predict("./image.jpg")  # Prediction(label=cat, confidence=0.94)
 ```
 
-No GPU required. No training loops. Useful defaults require little or no tuning. **~4 seconds** on warm cache.
+No GPU required. No training loops. Useful defaults require little or no tuning.
 
 ---
 
@@ -62,23 +64,27 @@ my-dataset/
 
 **Recommended:** At least 10 images per class for good results.
 
-### 2. Fit and predict
+### 2. Split, fit, and predict
 
 ```python
 from vyntri import Vyntri
+from vyntri.data import split
+
+# Create an explicit train/test split (no files copied)
+s = split("./my-dataset", train=0.7, test=0.2, seed=42)
 
 model = Vyntri()
-model.fit("./my-dataset")
+model.fit(s)
 
 result = model.predict("./test-photo.jpg")
 print(result.label)       # cats
 print(result.confidence)  # 0.94
 ```
 
-### 3. Evaluate on a test set
+### 3. Evaluate on the held-out test set
 
 ```python
-result = model.evaluate("./my-dataset")
+result = model.evaluate(s.test)
 print(result.accuracy)    # 0.91
 print(result.macro_f1)    # Per-class F1 (macro-averaged)
 print(result.per_class)   # Per-class precision/recall/F1
@@ -164,6 +170,7 @@ model.validation_accuracy_
 
 ```python
 from vyntri import Vyntri
+from vyntri.data import split
 
 # All parameters can be passed directly as kwargs
 model = Vyntri(
@@ -172,7 +179,9 @@ model = Vyntri(
     shrinkage="diagonal",
     cache_dir="./vyntri-cache",
 )
-model.fit("./dataset")
+
+s = split("./dataset", train=0.7, val=0.1, test=0.2, seed=42)
+model.fit(s)
 ```
 
 ```python
@@ -186,7 +195,7 @@ Config.describe()  # Returns structured docs for all parameters
 | **Backbone** | backbone | Feature extraction model |
 | **Projection** | whitening, shrinkage, shrinkage_alpha, projection_dim | Dim reduction |
 | **Classifier** | regularization | Ridge classification strength |
-| **Validation** | val_fraction | Validation split fraction |
+| **Validation** | val_fraction | Legacy only — use `split()` instead |
 | **Cache** | cache_dir, cache_enabled | Feature caching |
 | **Execution** | batch_size, num_workers, device, dtype | Runtime behavior |
 
@@ -196,10 +205,12 @@ Config.describe()  # Returns structured docs for all parameters
 
 ```python
 from vyntri import Vyntri
+from vyntri.data import split
 
 # Use a larger backbone by name
+s = split("./dataset", train=0.7, test=0.2, seed=42)
 model = Vyntri(backbone="resnet50")
-model.fit("./dataset")
+model.fit(s)
 ```
 
 ---
@@ -209,8 +220,11 @@ model.fit("./dataset")
 For the highest accuracy on your specific domain:
 
 ```python
-model.fit("./dataset")
-model.fine_tune("./dataset", epochs=10, lr=1e-3, scope="last_layer")
+from vyntri.data import split
+
+s = split("./dataset", train=0.7, test=0.2, seed=42)
+model.fit(s)
+model.fine_tune(str(s.train), epochs=10, lr=1e-3, scope="last_layer")
 ```
 
 | Scope | What unfreezes | When to use |
@@ -227,11 +241,12 @@ model.fine_tune("./dataset", epochs=10, lr=1e-3, scope="last_layer")
 
 | Method | Description |
 |---|---|
+| `vyntri.data.split(path, train, test, seed)` | Create explicit train/val/test split |
 | Vyntri(**kwargs) | Create model instance |
-| model.fit(dataset) | Fit on dataset |
+| model.fit(split_result or path) | Fit on dataset |
 | model.predict(image) | Classify single image |
 | model.predict_batch(images) | Batch classify |
-| model.evaluate(dataset) | Evaluate on test set |
+| model.evaluate(path or FolderDataset) | Evaluate on test set |
 | model.save(path) / Vyntri.load(path) | Serialize/deserialize |
 | model.fine_tune(dataset, scope, epochs, lr) | Optional fine-tuning |
 | model.update(dataset) | Add new data/classes |
@@ -257,9 +272,11 @@ model.fine_tune("./dataset", epochs=10, lr=1e-3, scope="last_layer")
 
 ```python
 from vyntri import Vyntri
+from vyntri.data import split
 
+s = split("./flowers", train=0.7, test=0.2, seed=42)
 model = Vyntri()
-model.fit("./flowers")
+model.fit(s)
 print(model.classes_)  # ["daisy", "rose", "sunflower", "tulip"]
 
 result = model.predict("./test-rose.jpg")
@@ -269,8 +286,12 @@ print(result.label, result.confidence)
 ### Incremental learning
 
 ```python
+from vyntri import Vyntri
+from vyntri.data import split
+
+s = split("./dataset-v1", train=0.7, test=0.2, seed=42)
 model = Vyntri()
-model.fit("./dataset-v1")
+model.fit(s)
 model.update("./dataset-v2")  # Adds new data without forgetting
 ```
 
@@ -278,10 +299,12 @@ model.update("./dataset-v2")  # Adds new data without forgetting
 
 ```python
 from vyntri import Vyntri
+from vyntri.data import split
 
+s = split("./dataset", train=0.7, test=0.2, seed=42)
 for name, bb in [("mobile", "mobilenet_v3_small"), ("resnet", "resnet50")]:
     model = Vyntri(backbone=bb)
-    model.fit("./dataset")
+    model.fit(s)
     print(name, model.validation_accuracy_)
 ```
 
@@ -296,6 +319,24 @@ pip install vyntri
 **Requirements:** Python 3.9+, PyTorch, torchvision
 
 **Optional for fine-tuning:** CUDA-capable GPU
+
+---
+
+---
+
+## Migrating from v1.1.x
+
+v1.2.0 introduces `vyntri.data.split()` as the recommended way to partition datasets. Passing a folder-per-class path directly to `fit()` still works but emits a `DeprecationWarning`.
+
+```python
+# Old (deprecated)
+model.fit("./my-dataset")
+
+# New (recommended)
+from vyntri.data import split
+s = split("./my-dataset", train=0.7, test=0.2, seed=42)
+model.fit(s)
+```
 
 ---
 
