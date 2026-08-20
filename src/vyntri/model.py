@@ -361,24 +361,28 @@ class Vyntri:
             )
         scheduled = target_accuracy is not None or max_time_seconds is not None
 
-        # --- Resolve dataset input to (train_ds, val_ds, dataset_path) -------
+        # --- Resolve dataset input to (train_ds, val_ds, dataset_path, layout_label) --
         dataset_path: str
+        layout_label: str
         if isinstance(dataset, SplitResult):
             # Explicit split: use train/val directly, never re-split.
             train_ds = dataset.train
             val_ds = dataset.val
             dataset_path = str(train_ds.root.resolve())
+            layout_label = "split_result"
         elif isinstance(dataset, FolderDataset):
             # Bare FolderDataset: use directly, val from kwarg.
             train_ds = dataset
             val_ds = val_dataset
             dataset_path = str(train_ds.root.resolve())
+            layout_label = "folder_dataset"
         else:
             # String or Path path: detect layout.
             dataset_path = str(Path(dataset).resolve())
             layout = detect_layout(dataset_path)
             if layout.kind == "explicit":
                 train_ds, val_ds = layout.train, layout.val
+                layout_label = "explicit"
                 if val_ds is None:
                     raise DatasetError(
                         f"Explicit split in {dataset_path} has no val/ folder. Provide val/ or use "
@@ -395,6 +399,7 @@ class Vyntri:
                     stacklevel=2,
                 )
                 train_ds = val_ds = layout.train
+                layout_label = "folder_per_class"
 
         # --- Snapshot current fitted state for transactional recovery ----
         _prev = {
@@ -456,16 +461,29 @@ class Vyntri:
             )
             cache = FeatureCache(cfg.cache_dir)
 
-            if val_ds is not None and val_ds is not train_ds:
-                # Explicit validation: extract train and val separately.
+            # Three cases for extraction:
+            # 1. Explicit validation (SplitResult.val, FolderDataset+val_dataset, explicit layout)
+            # 2. Legacy auto-split (folder-per-class path, val_ds is train_ds)
+            # 3. No validation (SplitResult with val=None, FolderDataset without val_dataset)
+            has_explicit_val = (
+                val_ds is not None
+                and val_ds is not train_ds
+            )
+            is_legacy_auto_split = (
+                not has_explicit_val
+                and val_ds is train_ds  # legacy path sets val_ds = train_ds
+                and not isinstance(dataset, (SplitResult, FolderDataset))
+            )
+
+            if has_explicit_val:
+                # Case 1: Explicit validation — extract train and val separately.
                 train_matrix, train_hit = self._extract(extractor, cache, train_ds, cfg)
                 val_matrix, val_hit = self._extract(extractor, cache, val_ds, cfg)
                 img_train, img_val = train_ds, val_ds
-                # The scheduler's refinement rung needs the same preprocessing.
                 if img_train.transform is None:
                     img_train.transform = get_transform(cfg.input_size)
-            else:
-                # No explicit validation: extract full, then split internally.
+            elif is_legacy_auto_split:
+                # Case 2: Legacy folder-per-class path — auto-split internally.
                 full_matrix, full_hit = self._extract(extractor, cache, train_ds, cfg)
                 train_idx, val_idx = stratified_split(
                     full_matrix.sample_ids,
@@ -481,6 +499,22 @@ class Vyntri:
                     train_ds.transform = get_transform(cfg.input_size)
                 img_train = Subset(train_ds, train_idx)
                 img_val = Subset(train_ds, val_idx)
+            else:
+                # Case 3: No validation — extract train only.
+                train_matrix, train_hit = self._extract(extractor, cache, train_ds, cfg)
+                # Create a dummy val_matrix of zeros for downstream code that
+                # references val_matrix (scheduled path, validation metrics).
+                val_matrix = FeatureMatrix(
+                    features=np.zeros((0, train_matrix.feature_dim), dtype=train_matrix.features.dtype),
+                    labels=np.array([], dtype=train_matrix.labels.dtype),
+                    class_names=train_matrix.class_names,
+                    sample_ids=np.array([], dtype=object),
+                    backbone=train_matrix.backbone,
+                    transform=train_matrix.transform,
+                )
+                val_hit = train_hit
+                img_train = train_ds
+                img_val = None
             feature_extraction_s = time.perf_counter() - t_feat
 
             if scheduled:
@@ -491,7 +525,7 @@ class Vyntri:
                     img_val,
                     cfg,
                     dataset_path=dataset_path,
-                    layout_label=_layout_label,
+                    layout_label=layout_label,
                     backbone_id=backbone_id,
                     train_hit=train_hit,
                     train_ds=train_ds,
@@ -536,9 +570,12 @@ class Vyntri:
 
                 # --- Validate on the validation split ---------------------------
                 t_val = time.perf_counter()
-                val_features = self._project(val_matrix.features)
-                val_pred = self.classifier_.predict(val_features)
-                self.validation_accuracy_ = float(np.mean(val_pred == val_matrix.labels))
+                if val_matrix.n_samples > 0:
+                    val_features = self._project(val_matrix.features)
+                    val_pred = self.classifier_.predict(val_features)
+                    self.validation_accuracy_ = float(np.mean(val_pred == val_matrix.labels))
+                else:
+                    self.validation_accuracy_ = None
                 validation_s = time.perf_counter() - t_val
 
                 # --- Store state -------------------------------------------------
@@ -562,16 +599,9 @@ class Vyntri:
             if selection is not None:
                 timings["selection_s"] = round(selection.timings.get("selection_s", 0.0), 4)
                 timings["refit_s"] = round(selection.refit_s, 4)
-            # Determine layout label for metadata.
-            if isinstance(dataset, SplitResult):
-                _layout_label = "split_result"
-            elif isinstance(dataset, FolderDataset):
-                _layout_label = "folder_dataset"
-            else:
-                _layout_label = layout.kind if val_ds is not train_ds else "folder_per_class"
             self.metadata_ = {
                 "dataset": dataset_path,
-                "layout": _layout_label,
+                "layout": layout_label,
                 "n_train": int(train_matrix.n_samples),
                 "n_val": int(val_matrix.n_samples),
                 "feature_dim": self.feature_dim_,
@@ -1801,5 +1831,8 @@ class Vyntri:
         print(f"Projection: {proj_name}")
         print(f"Shrinkage: {shrink_name}")
         print(f"Classifier: Analytic Ridge (lambda={cfg.regularization})")
-        print(f"Validation accuracy: {self.validation_accuracy_:.1%}")
+        if self.validation_accuracy_ is not None:
+            print(f"Validation accuracy: {self.validation_accuracy_:.1%}")
+        else:
+            print("Validation accuracy: N/A (no validation set)")
         print(f"Total time: {total_s:.1f} s")

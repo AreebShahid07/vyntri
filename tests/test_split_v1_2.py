@@ -157,6 +157,128 @@ def test_split_preserves_class_balance(tiny_dataset):
 # ------------------------------------------------------------------
 
 
+# ------------------------------------------------------------------
+# fit() with SplitResult / FolderDataset
+# ------------------------------------------------------------------
+
+
+def _make_mock_matrix(ds):
+    """Create a mock FeatureMatrix from a FolderDataset."""
+    from vyntri.features import FeatureMatrix
+
+    n = len(ds)
+    labels = ds.labels
+    class_names = np.array(sorted(set(labels)))
+    return FeatureMatrix(
+        features=np.zeros((n, 576), dtype=np.float32),
+        labels=labels,
+        class_names=class_names,
+        sample_ids=ds.sample_ids,
+        backbone="mobilenet_v3_small",
+        transform="test",
+    )
+
+
+def test_fit_accepts_split_result(tiny_dataset):
+    """fit(SplitResult) works and uses train+val from the split."""
+    from unittest.mock import patch
+    from vyntri.model import Vyntri
+
+    s = split(str(tiny_dataset))
+    model = Vyntri()
+    train_matrix = _make_mock_matrix(s.train)
+    val_matrix = _make_mock_matrix(s.val)
+    with patch.object(model, "_extract") as mock_extract:
+        mock_extract.side_effect = [(train_matrix, False), (val_matrix, False)]
+        model.fit(s)
+    assert model.state == "fitted"
+    assert len(model.classes_) > 0
+
+
+def test_fit_split_result_uses_val(tiny_dataset):
+    """fit(SplitResult) uses s.val for validation, not re-splitting."""
+    from unittest.mock import patch
+    from vyntri.model import Vyntri
+
+    s = split(str(tiny_dataset), train=0.6, test=0.2)
+    assert s.val is not None
+    model = Vyntri()
+    train_matrix = _make_mock_matrix(s.train)
+    val_matrix = _make_mock_matrix(s.val)
+    with patch.object(model, "_extract") as mock_extract:
+        mock_extract.side_effect = [(train_matrix, False), (val_matrix, False)]
+        model.fit(s)
+    # validation_accuracy_ should be computed (val exists)
+    assert model.validation_accuracy_ is not None
+
+
+def test_fit_split_result_without_val_does_not_split(tiny_dataset):
+    """fit(SplitResult) with val=None does NOT re-split."""
+    from unittest.mock import patch
+    from vyntri.model import Vyntri
+
+    s = split(str(tiny_dataset), train=0.8, test=0.2)  # no val
+    assert s.val is None
+    model = Vyntri()
+    train_matrix = _make_mock_matrix(s.train)
+    with patch.object(model, "_extract") as mock_extract:
+        mock_extract.return_value = (train_matrix, False)
+        model.fit(s)
+    # validation_accuracy_ should be None (no val)
+    assert model.validation_accuracy_ is None
+    # _extract should be called exactly once (no val extraction)
+    assert mock_extract.call_count == 1
+
+
+def test_fit_folder_dataset_without_validation(tiny_dataset):
+    """fit(FolderDataset) without val_dataset does NOT split."""
+    from unittest.mock import patch
+    from vyntri.model import Vyntri
+
+    fds = FolderDataset(str(tiny_dataset))
+    model = Vyntri()
+    train_matrix = _make_mock_matrix(fds)
+    with patch.object(model, "_extract") as mock_extract:
+        mock_extract.return_value = (train_matrix, False)
+        model.fit(fds)
+    assert model.validation_accuracy_ is None
+    assert mock_extract.call_count == 1
+
+
+def test_fit_folder_dataset_with_val_dataset(tiny_dataset):
+    """fit(FolderDataset, val_dataset=...) uses the explicit val."""
+    from unittest.mock import patch
+    from vyntri.model import Vyntri
+
+    s = split(str(tiny_dataset))
+    model = Vyntri()
+    train_matrix = _make_mock_matrix(s.train)
+    val_matrix = _make_mock_matrix(s.val)
+    with patch.object(model, "_extract") as mock_extract:
+        mock_extract.side_effect = [(train_matrix, False), (val_matrix, False)]
+        model.fit(s.train, val_dataset=s.val)
+    assert model.validation_accuracy_ is not None
+
+
+def test_evaluate_accepts_folder_dataset(tiny_dataset):
+    """evaluate(FolderDataset) works directly."""
+    from unittest.mock import patch
+    from vyntri.model import Vyntri
+
+    s = split(str(tiny_dataset))
+    model = Vyntri()
+    train_matrix = _make_mock_matrix(s.train)
+    val_matrix = _make_mock_matrix(s.val)
+    with patch.object(model, "_extract") as mock_extract:
+        mock_extract.side_effect = [(train_matrix, False), (val_matrix, False)]
+        model.fit(s)
+    # Now evaluate with a FolderDataset
+    test_matrix = _make_mock_matrix(s.test)
+    with patch.object(model, "_extract", return_value=(test_matrix, False)):
+        result = model.evaluate(s.test)
+    assert result.n_samples == len(s.test)
+
+
 def test_fit_path_deprecation_warning(tiny_dataset):
     """fit() with folder-per-class path emits DeprecationWarning."""
     from unittest.mock import patch, MagicMock
