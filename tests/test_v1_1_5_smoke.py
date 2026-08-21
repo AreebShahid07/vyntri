@@ -16,7 +16,7 @@ from conftest import make_image_dataset, make_split_dataset
 
 
 def test_version_is_1_3_0():
-    assert __version__ == "1.3.0"
+    assert __version__ == "1.3.1"
 
 
 def test_config_defaults():
