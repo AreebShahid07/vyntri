@@ -556,7 +556,7 @@ class Vyntri:
                 img_val = None
             feature_extraction_s = time.perf_counter() - t_feat
 
-            if scheduled and has_explicit_val:
+            if scheduled and img_val is not None:
                 result = self._fit_scheduled(
                     train_matrix,
                     val_matrix,
