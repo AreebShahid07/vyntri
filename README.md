@@ -224,7 +224,7 @@ from vyntri.data import split
 
 s = split("./dataset", train=0.7, test=0.2, seed=42)
 model.fit(s)
-model.fine_tune(str(s.train), epochs=10, lr=1e-3, scope="last_layer")
+model.fine_tune(s.train, epochs=10, lr=1e-3, scope="last_layer")
 ```
 
 | Scope | What unfreezes | When to use |
@@ -248,9 +248,9 @@ model.fine_tune(str(s.train), epochs=10, lr=1e-3, scope="last_layer")
 | model.predict_batch(images) | Batch classify |
 | model.evaluate(path or FolderDataset) | Evaluate on test set |
 | model.save(path) / Vyntri.load(path) | Serialize/deserialize |
-| model.fine_tune(dataset, scope, epochs, lr) | Optional fine-tuning |
-| model.update(dataset) | Add new data/classes |
-| model.analyze(dataset) | Inspect dataset |
+| model.fine_tune(dataset, scope, epochs, lr) | Optional fine-tuning (accepts SplitResult/FolderDataset/path) |
+| model.update(dataset) | Add new data/classes (accepts FolderDataset/Path/path) |
+| model.analyze(dataset) | Inspect dataset (accepts FolderDataset/Path/path) |
 | model.select_backbone(dataset) | Auto-select backbone |
 | model.clear_cache() | Remove feature cache |
 
@@ -288,11 +288,15 @@ print(result.label, result.confidence)
 ```python
 from vyntri import Vyntri
 from vyntri.data import split
+from vyntri.data.dataset import FolderDataset
 
 s = split("./dataset-v1", train=0.7, test=0.2, seed=42)
 model = Vyntri()
 model.fit(s)
-model.update("./dataset-v2")  # Adds new data without forgetting
+
+# update() accepts FolderDataset, Path, or string
+new_data = FolderDataset("./dataset-v2")
+model.update(new_data)  # Adds new data without forgetting
 ```
 
 ### Comparing backbones
@@ -322,11 +326,11 @@ pip install vyntri
 
 ---
 
----
-
 ## Migrating from v1.1.x
 
-v1.2.0 introduces `vyntri.data.split()` as the recommended way to partition datasets. Passing a folder-per-class path directly to `fit()` still works but emits a `DeprecationWarning`.
+### v1.2.0: Explicit dataset splitting
+
+`vyntri.data.split()` replaces implicit automatic splitting. Passing a folder-per-class path directly to `fit()` still works but emits a `DeprecationWarning`.
 
 ```python
 # Old (deprecated)
@@ -337,6 +341,14 @@ from vyntri.data import split
 s = split("./my-dataset", train=0.7, test=0.2, seed=42)
 model.fit(s)
 ```
+
+### v1.3.0: API consistency and stability
+
+- `update()`, `fine_tune()`, and `analyze()` now accept `FolderDataset`, `Path`, or path strings (matching `fit()`).
+- `save()`/`load()` preserves training history and class registry across roundtrips.
+- `loaded.state` now reflects the pre-save state (`"fitted"`, `"updated"`, or `"fine_tuned"`) instead of always `"loaded"`.
+- Scheduled fit with no validation set no longer crashes (gracefully skips gradient refinement).
+- Corrupt image files now raise a clear `DatasetError` instead of a raw PIL traceback.
 
 ---
 
