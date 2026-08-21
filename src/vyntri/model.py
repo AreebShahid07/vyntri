@@ -151,13 +151,52 @@ class Vyntri:
         return f"Vyntri({', '.join(parts)})"
 
     # ------------------------------------------------------------------
+    # Shared dataset normalization
+    # ------------------------------------------------------------------
+    def _resolve_dataset_input(self, dataset, val_dataset=None):
+        """Normalize dataset input to (FolderDataset, Optional[FolderDataset], str).
+
+        Accepts str, Path, FolderDataset, or SplitResult. For SplitResult,
+        val_dataset is ignored (SplitResult carries its own val).
+        """
+        if isinstance(dataset, SplitResult):
+            return dataset.train, dataset.val, "split_result"
+        if isinstance(dataset, FolderDataset):
+            return dataset, val_dataset, "folder_dataset"
+        # str or Path: detect layout.
+        path = str(Path(dataset).resolve())
+        layout = detect_layout(path)
+        if layout.kind == "explicit":
+            if layout.val is None:
+                raise DatasetError(
+                    f"Explicit split in {path} has no val/ folder. Provide val/ or use "
+                    "a single folder-per-class layout and let Vyntri split it."
+                )
+            return layout.train, layout.val, "explicit"
+        # Legacy folder-per-class: warn.
+        warnings.warn(
+            "Passing a folder-per-class path to fit()/update()/fine_tune() implicitly "
+            "creates a train/validation split. This behavior is deprecated and will be "
+            "removed in a future release. Use `from vyntri.data import split` and pass "
+            "the resulting SplitResult.",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+        return layout.train, layout.train, "folder_per_class"
+
+    # ------------------------------------------------------------------
     # Dataset analysis
     # ------------------------------------------------------------------
-    def analyze(self, dataset: str) -> AnalysisResult:
+    def analyze(self, dataset: Union[str, Path, FolderDataset]) -> AnalysisResult:
         """Inspect a dataset folder without fitting (cheap, no extraction)."""
         t0 = time.perf_counter()
-        layout = detect_layout(dataset)
-        ds = layout.train
+        if isinstance(dataset, FolderDataset):
+            ds = dataset
+            layout_kind = "folder_per_class"
+        else:
+            layout = detect_layout(str(dataset))
+            ds = layout.train
+            layout_kind = layout.kind
         dist = ds.class_distribution()
 
         sizes = []
@@ -173,7 +212,7 @@ class Vyntri:
                 except OSError:
                     pass
 
-        if layout.kind == "explicit":
+        if layout_kind == "explicit" and not isinstance(dataset, FolderDataset):
             split = {k: len(v) for k, v in (("train", layout.train), ("val", layout.val), ("test", layout.test)) if v is not None}
         else:
             folds = stratified_split(
@@ -184,7 +223,7 @@ class Vyntri:
             )
             split = {"train": int(len(folds[0])), "val": int(len(folds[1]))}
 
-        warnings = list(layout.warnings)
+        warnings = list(layout.warnings) if not isinstance(dataset, FolderDataset) else []
         if dist and min(dist.values()) < 2:
             warnings.append(
                 f"Smallest class has {min(dist.values())} image(s); validation may be unstable "
@@ -193,8 +232,8 @@ class Vyntri:
 
         elapsed = time.perf_counter() - t0
         return AnalysisResult(
-            path=str(Path(dataset).resolve()),
-            layout=layout.kind,
+            path=str(ds.root.resolve()) if isinstance(dataset, FolderDataset) else str(Path(dataset).resolve()),
+            layout=layout_kind,
             n_images=len(ds),
             n_classes=len(ds.class_names),
             classes=list(ds.class_names),
@@ -517,7 +556,7 @@ class Vyntri:
                 img_val = None
             feature_extraction_s = time.perf_counter() - t_feat
 
-            if scheduled:
+            if scheduled and has_explicit_val:
                 result = self._fit_scheduled(
                     train_matrix,
                     val_matrix,
@@ -688,15 +727,20 @@ class Vyntri:
         schedule = scheduler.finish(ladder_s)
 
         winner = schedule.best_name
-        if winner == "refine_last_layer":
+        refine_artifact = artifacts.get("refine_last_layer", {})
+        refine_skipped = refine_artifact.get("skipped")
+        if winner == "refine_last_layer" and not refine_skipped:
             record = self._install_refine_winner(
-                artifacts["refine_last_layer"], cfg, train_matrix, img_train, img_val
+                refine_artifact, cfg, train_matrix, img_train, img_val
             )
             self.metadata_["finetune"] = record
             self.history_["fine_tune"] = dict(record)
             self._state = "fine_tuned"
         else:
-            self._install_analytic_winner(winner, train_matrix, val_matrix, cfg, schedule)
+            # Either an analytic winner, or refine was skipped (no validation).
+            # Fall back to the best analytic stage.
+            analytic_name = winner if winner != "refine_last_layer" else "fk"
+            self._install_analytic_winner(analytic_name, train_matrix, val_matrix, cfg, schedule)
             self._state = "fitted"
 
         dim = cfg._resolved_projection_dim(self.feature_dim_, n_classes)
@@ -777,6 +821,9 @@ class Vyntri:
             # wd=1e-4, 3 epochs, head-only), budget-aware: training stops
             # after the current epoch once the remaining ladder budget is
             # spent, keeping the best-on-validation checkpoint.
+            if img_val is None:
+                # No validation set available — cannot run gradient refinement.
+                return 0.0, time.perf_counter() - t0, {"kind": "refine", "skipped": "no_validation_set"}
             finetuned, _unfrozen, n_trainable = build_finetuned_model(
                 self.backbone_, self.feature_dim_, n_classes, "last_layer"
             )
@@ -1047,8 +1094,13 @@ class Vyntri:
             path = str(image)
             if not Path(path).is_file():
                 raise DatasetError(f"Image not found: {path}")
-            with Image.open(path) as im:
-                img = im.convert("RGB")
+            try:
+                with Image.open(path) as im:
+                    img = im.convert("RGB")
+            except (OSError, SyntaxError) as exc:
+                raise DatasetError(
+                    f"Cannot read image: {path}. File may be corrupt or not an image."
+                ) from exc
         else:
             path = "<PIL image>"
             img = image.convert("RGB")
@@ -1220,6 +1272,7 @@ class Vyntri:
             "sufficient_statistics": (
                 None if self._stats is None else self._stats.to_dict()
             ),
+            "history_": self.history_,
         }
         if self.finetuned_model_ is not None:
             # Fine-tuned weights (backbone + head) round-trip as numpy arrays
@@ -1231,6 +1284,7 @@ class Vyntri:
                     for k, v in self.finetuned_model_.state_dict().items()
                 },
             }
+        self.metadata_["_pre_save_state"] = self._state
         _save_artifact(state, path)
         self._state = "saved"
         return path
@@ -1242,8 +1296,11 @@ class Vyntri:
         config = Config.from_dict(artifact["config"])
         model = cls()
         model.config = config
-        model._state = "loaded"
         model.metadata_ = dict(artifact.get("metadata", {}))
+        # Restore the pre-save state so loaded.state reflects what the
+        # model was before saving (fitted/updated/fine_tuned), not always "loaded".
+        pre_save = model.metadata_.pop("_pre_save_state", None)
+        model._state = pre_save if pre_save else "loaded"
 
         model.classes_ = np.asarray(artifact["classes_"])
         model.class_to_idx_ = artifact.get("class_to_idx_")
@@ -1286,6 +1343,7 @@ class Vyntri:
         stats = artifact.get("sufficient_statistics")
         model._stats = SufficientStatistics.from_dict(stats) if stats is not None else None
         model.sample_counts_ = artifact.get("sample_counts_")
+        model.history_ = artifact.get("history_", {})
 
         finetuned = artifact.get("finetuned")
         if finetuned is not None:
@@ -1359,7 +1417,7 @@ class Vyntri:
     # ------------------------------------------------------------------
     # Continual learning (v0.2, Master spec §25-27, §49)
     # ------------------------------------------------------------------
-    def update(self, dataset: str) -> UpdateResult:
+    def update(self, dataset: Union[str, Path, FolderDataset]) -> UpdateResult:
         """Add new training data (existing and/or new classes) analytically.
 
         Maintains sufficient statistics (``X^T X``, per-class sums/counts) in
@@ -1405,8 +1463,7 @@ class Vyntri:
                 "for continual updates."
             )
 
-        layout = detect_layout(dataset)
-        ds = layout.train
+        ds, _val_ds, _label = self._resolve_dataset_input(dataset)
 
         # --- Extract new features (cached) --------------------------------
         t_feat = time.perf_counter()
@@ -1534,7 +1591,7 @@ class Vyntri:
 
     def fine_tune(
         self,
-        dataset: str,
+        dataset: Union[str, Path, FolderDataset, SplitResult],
         *,
         scope: str = "last_layer",
         epochs: int = 3,
@@ -1580,26 +1637,51 @@ class Vyntri:
         cfg = self._fitted_config()
 
         # --- Resolve train/validation splits (never the test set) --------
-        layout = detect_layout(dataset)
-        if layout.kind == "explicit":
-            train_ds, val_ds = layout.train, layout.val
-            full = layout.train
+        if isinstance(dataset, SplitResult):
+            train_ds = dataset.train
+            val_ds = dataset.val
+            full = dataset.train
             if val_ds is None:
                 raise DatasetError(
-                    f"Explicit split in {dataset} has no val/ folder. Provide val/ or use "
-                    "a single folder-per-class layout and let Vyntri split it."
+                    "fine_tune() requires a validation split for checkpoint selection. "
+                    "Use split() with val > 0, or provide a dataset with val/."
                 )
-        else:
-            full = layout.train
+        elif isinstance(dataset, FolderDataset):
+            full = dataset
             train_idx, val_idx = stratified_split(
-                full.sample_ids,
-                full.labels,
+                full.sample_ids, full.labels,
                 fractions=(1.0 - cfg.val_fraction, cfg.val_fraction),
                 seed=cfg.seed,
             )
             _validate_split_sizes(train_idx, val_idx, context="fine_tune")
             train_ds = Subset(full, train_idx)
             val_ds = Subset(full, val_idx)
+        else:
+            layout = detect_layout(str(Path(dataset).resolve()))
+            if layout.kind == "explicit":
+                train_ds, val_ds = layout.train, layout.val
+                full = layout.train
+                if val_ds is None:
+                    raise DatasetError(
+                        f"Explicit split in {dataset} has no val/ folder. Provide val/ or use "
+                        "a single folder-per-class layout and let Vyntri split it."
+                    )
+            else:
+                warnings.warn(
+                    "Passing a folder-per-class path to fine_tune() implicitly creates a "
+                    "train/validation split. This behavior is deprecated. Use split() instead.",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
+                full = layout.train
+                train_idx, val_idx = stratified_split(
+                    full.sample_ids, full.labels,
+                    fractions=(1.0 - cfg.val_fraction, cfg.val_fraction),
+                    seed=cfg.seed,
+                )
+                _validate_split_sizes(train_idx, val_idx, context="fine_tune")
+                train_ds = Subset(full, train_idx)
+                val_ds = Subset(full, val_idx)
 
         unknown = sorted(set(full.class_names) - set(self.classes_.tolist()))
         if unknown:
@@ -1610,6 +1692,9 @@ class Vyntri:
             )
         if full.transform is None:
             full.transform = get_transform(cfg.input_size)
+        # Ensure val_ds FolderDataset also has the transform set (SplitResult path).
+        if isinstance(val_ds, FolderDataset) and val_ds.transform is None:
+            val_ds.transform = get_transform(cfg.input_size)
 
         # --- Build the fine-tuned model and run the gradient loop --------
         class_pos = {str(c): i for i, c in enumerate(self.classes_)}
@@ -1782,7 +1867,7 @@ class Vyntri:
         transform = get_transform(cfg.input_size)
         tensor = transform(img).unsqueeze(0).to(self._device(cfg.device))
         with torch.no_grad():
-            feats = self.backbone_(tensor).cpu().numpy().flatten()
+            feats = self.backbone_(tensor).cpu().numpy()
         return feats.reshape(1, -1).astype(cfg.dtype)
 
     def _predict_features(self, features: np.ndarray):
@@ -1804,7 +1889,7 @@ class Vyntri:
         return self.projection_.W.shape[1]
 
     def _print_fit_summary(self, train_matrix, from_cache: bool, total_s: float, selection=None) -> None:
-        cfg = self.config
+        cfg = self._fitted_config()
         proj_name = {"fk": "FK", "slce": "SLCE", "none": "none"}.get(cfg.whitening, cfg.whitening)
         shrink_name = cfg.shrinkage if cfg.whitening == "fk" else "n/a"
         print("Vyntri")

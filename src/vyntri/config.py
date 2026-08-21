@@ -314,13 +314,13 @@ class Config:
     # ------------------------------------------------------------------
     def __repr__(self) -> str:
         """Show non-default values for quick inspection (§18)."""
-        defaults = Config.__dataclass_fields__
+        ref = Config()
         changed = {}
-        for name in defaults:
-            val = getattr(self, name)
-            default = defaults[name].default
+        for f in fields(self):
+            val = getattr(self, f.name)
+            default = getattr(ref, f.name)
             if val != default:
-                changed[name] = val
+                changed[f.name] = val
         if not changed:
             return "Config(defaults)"
         items = ", ".join(f"{k}={v!r}" for k, v in changed.items())

@@ -177,7 +177,7 @@ def test_fine_tune_save_load_roundtrip(tmp_path):
     saved = model.save(str(tmp_path / "ft.vyntri"))
 
     loaded = Vyntri.load(saved)
-    assert loaded.state == "loaded"
+    assert loaded.state == "fine_tuned"
     assert loaded.finetuned_model_ is not None
     assert loaded.classifier_ is None  # analytic path not restored for fine-tuned models
 

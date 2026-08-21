@@ -138,7 +138,7 @@ def test_save_load_roundtrip_predictions_match(tmp_path):
     assert model.state == "saved"
 
     loaded = Vyntri.load(saved)
-    assert loaded.state == "loaded"
+    assert loaded.state == "fitted"
     # load() restores the fitted config (which may differ from the
     # original mutable config, e.g. auto-resolved projection_dim).
     assert loaded.config == model._fitted_config()

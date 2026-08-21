@@ -15,8 +15,8 @@ from vyntri.exceptions import ConfigurationError, EvaluationError
 from conftest import make_image_dataset, make_split_dataset
 
 
-def test_version_is_1_2_0():
-    assert __version__ == "1.2.0"
+def test_version_is_1_3_0():
+    assert __version__ == "1.3.0"
 
 
 def test_config_defaults():
@@ -68,7 +68,7 @@ def test_full_lifecycle(tmp_path):
     # Save / Load
     path = model.save(str(tmp_path / "model.vyntri"))
     loaded = Vyntri.load(path)
-    assert loaded.state == "loaded"
+    assert loaded.state == "fitted"
     assert loaded.classes_.tolist() == model.classes_.tolist()
 
     # Predictions match after load
