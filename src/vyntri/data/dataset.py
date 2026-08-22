@@ -205,6 +205,37 @@ def detect_layout(root: str) -> DatasetLayout:
     has_explicit = bool(explicit)
 
     if not has_explicit:
+        # Before assuming folder-per-class, check if root contains directories
+        # that *look* like splits (contain class subdirs with images) but aren't
+        # named train/val/test.  This catches the common Kaggle pattern
+        # Training/Testing, Train/Test, etc. and gives an actionable error
+        # instead of a confusing "No images found" message.
+        children = [c for c in root_path.iterdir() if c.is_dir()]
+        split_like = [c for c in children if _is_class_root(c)]
+        if split_like:
+            dir_names = sorted(c.name for c in split_like)
+            raise DatasetError(
+                f"Could not determine the dataset layout in {root}.\n\n"
+                "Vyntri supports two layouts:\n\n"
+                "  1. Folder-per-class:\n"
+                "     dataset/\n"
+                "       cats/\n"
+                "       dogs/\n\n"
+                "  2. Explicit split (lowercase names):\n"
+                "     dataset/\n"
+                "       train/\n"
+                "         cats/\n"
+                "       val/        # optional\n"
+                "         cats/\n"
+                "       test/       # optional\n"
+                "         cats/\n\n"
+                f"Your dataset contains directories that look like splits\n"
+                f"but are not named 'train', 'val', or 'test':\n\n"
+                f"  Found: {dir_names}\n\n"
+                "Rename them to lowercase 'train' and 'test' (and optionally\n"
+                "'val'), or use vyntri.data.split() to create a split from\n"
+                "a folder-per-class layout."
+            )
         train = FolderDataset(root)
         return DatasetLayout(root=root, kind="folder_per_class", train=train)
 

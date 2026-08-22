@@ -54,6 +54,30 @@ def test_no_images_raises(tmp_path):
         FolderDataset(str(root))
 
 
+def test_capitalized_split_dirs_raises_helpful_error(tmp_path):
+    """Training/Testing dirs (2-level, like real Kaggle) should raise a clear DatasetError."""
+    root = tmp_path / "brain_tumor"
+    for split_name in ("Training", "Testing"):
+        for cls in ("glioma", "meningioma", "notumor", "pituitary"):
+            cls_dir = root / split_name / cls
+            cls_dir.mkdir(parents=True)
+            Image.new("RGB", (32, 32), (10, 10, 10)).save(cls_dir / "img.png")
+    with pytest.raises(DatasetError, match="Could not determine the dataset layout"):
+        detect_layout(str(root))
+
+
+def test_nonstandard_split_dirs_raises_helpful_error(tmp_path):
+    """Nonstandard split dir names (e.g. training_data/) should raise a clear error."""
+    root = tmp_path / "custom"
+    for split_name in ("training_data", "testing_data"):
+        for cls in ("cat", "dog"):
+            cls_dir = root / split_name / cls
+            cls_dir.mkdir(parents=True)
+            Image.new("RGB", (32, 32), (10, 10, 10)).save(cls_dir / "img.png")
+    with pytest.raises(DatasetError, match="Could not determine the dataset layout"):
+        detect_layout(str(root))
+
+
 def test_identity_digest_changes_with_content(tmp_path):
     ds = tmp_path / "ds"
     (ds / "cat").mkdir(parents=True)
