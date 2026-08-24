@@ -73,36 +73,26 @@ class TestA1_PrintSummaryUsesFittedConfig:
 # ======================================================================
 class TestA2_ScheduledFitNoValidation:
     def test_split_result_no_val_with_target_accuracy(self, tmp_path):
-        """fit(SplitResult(val=None), target_accuracy=...) must not crash."""
+        """target_accuracy without val must raise DatasetError (v1.4.0)."""
         data = make_image_dataset(
             tmp_path / "data", classes=("red", "green", "blue"), per_class=8
         )
-        ds = split(str(data), train=0.7, test=0.2, seed=42)
-        # ds.val should be None since we didn't request a val fraction explicitly
-        # Actually split(train=0.7, test=0.2) gives val=0.1 by default.
-        # Let's create a two-way split.
+        # Two-way split: no val.
         ds2 = split(str(data), train=0.8, test=0.2, seed=42)
-        # ds2.val should be None (two-way split).
         assert ds2.val is None
         model = Vyntri(seed=0, num_workers=0)
-        # This should NOT crash — the scheduler should skip refine_last_layer.
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", DeprecationWarning)
-            model.fit(ds2, target_accuracy=0.95, progress=False)
-        assert model.state == "fitted"
-        # validation_accuracy_ should be None (no validation set).
-        assert model.validation_accuracy_ is None
+        # v1.4.0: target_accuracy requires explicit validation.
+        with pytest.raises(DatasetError, match="target_accuracy requires"):
+            model.fit(train=ds2.train, target_accuracy=0.95, progress=False)
 
     def test_folder_dataset_no_val_with_target_accuracy(self, tmp_path):
-        """fit(FolderDataset, target_accuracy=...) must not crash."""
+        """target_accuracy on single folder must raise DatasetError (v1.4.0)."""
         data = make_image_dataset(
             tmp_path / "data", classes=("red", "green", "blue"), per_class=8
         )
-        ds = FolderDataset(str(data))
         model = Vyntri(seed=0, num_workers=0)
-        model.fit(ds, target_accuracy=0.95, progress=False)
-        assert model.state == "fitted"
-        assert model.validation_accuracy_ is None
+        with pytest.raises(DatasetError, match="target_accuracy requires"):
+            model.fit(str(data), target_accuracy=0.95, progress=False)
 
 
 # ======================================================================
@@ -211,16 +201,16 @@ class TestA5_FineTuneAcceptsSplitResult:
         assert result.gradient_steps > 0
         assert model.state == "fine_tuned"
 
-    def test_fine_tune_with_folder_dataset(self, tmp_path):
-        """fine_tune() must accept a FolderDataset."""
+    def test_fine_tune_with_folder_dataset_requires_validation(self, tmp_path):
+        """fine_tune() with bare FolderDataset must require validation (v1.4.0)."""
         data = make_image_dataset(
             tmp_path / "data", classes=("red", "green", "blue"), per_class=8
         )
         model = Vyntri(seed=0, num_workers=0)
         model.fit(str(data), progress=False)
         ds = FolderDataset(str(data))
-        result = model.fine_tune(ds, scope="last_layer", epochs=1, batch_size=8, progress=False)
-        assert result.gradient_steps > 0
+        with pytest.raises(DatasetError, match="requires a validation split"):
+            model.fine_tune(ds, scope="last_layer", epochs=1, batch_size=8, progress=False)
 
     def test_fine_tune_split_result_no_val_raises(self, tmp_path):
         """fine_tune() with SplitResult(val=None) must raise."""

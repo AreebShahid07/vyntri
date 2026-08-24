@@ -177,8 +177,10 @@ def _noise_dataset(root, classes=("cats", "dogs", "birds"), per_class=12, seed=0
 
 def test_fit_target_reached_stops_at_first_stage(tmp_path):
     data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
+    from vyntri.data import split
+    s = split(str(data), train=0.7, test=0.2, seed=42)
     model = _fast_model(tmp_path)
-    model.fit(str(data), target_accuracy=0.05)
+    model.fit(train=s.train, val=s.val, target_accuracy=0.05)
     assert model.state == "fitted"
     schedule = model.metadata_["schedule"]
     # Solid colors are trivially separable: ridge alone reaches the target,
@@ -203,8 +205,10 @@ def test_fit_target_reached_stops_at_first_stage(tmp_path):
 
 def test_fit_escalates_full_ladder_when_target_not_met(tmp_path):
     data = _noise_dataset(tmp_path)
+    from vyntri.data import split
+    s = split(str(data), train=0.7, test=0.2, seed=42)
     model = _fast_model(tmp_path)
-    model.fit(str(data), target_accuracy=0.9999)
+    model.fit(train=s.train, val=s.val, target_accuracy=0.9999)
     schedule = model.metadata_["schedule"]
     assert [s["name"] for s in schedule["stages"]] == ["ridge", "fk", "refine_last_layer"]
     assert schedule["target_reached"] is False
@@ -219,10 +223,12 @@ def test_fit_escalates_full_ladder_when_target_not_met(tmp_path):
 
 def test_fit_time_budget_skips_expensive_stages(tmp_path):
     data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
+    from vyntri.data import split
+    s = split(str(data), train=0.7, test=0.2, seed=42)
     model = _fast_model(tmp_path)
     # Tiny budget: the cheapest analytic stage always runs (a fitted model is
     # always produced), the rest are deterministically skipped.
-    model.fit(str(data), max_time_seconds=1e-6)
+    model.fit(train=s.train, val=s.val, max_time_seconds=1e-6)
     schedule = model.metadata_["schedule"]
     assert schedule["max_time_s"] == 1e-6
     assert [(s["name"], s["skipped"]) for s in schedule["stages"]] == [
@@ -237,13 +243,15 @@ def test_fit_time_budget_skips_expensive_stages(tmp_path):
 
 def test_fit_rejects_invalid_target_and_budget(tmp_path):
     data = make_image_dataset(tmp_path / "data", classes=("red", "green"), per_class=6)
+    from vyntri.data import split
+    s = split(str(data), train=0.7, test=0.2, seed=42)
     model = _fast_model(tmp_path)
     with pytest.raises(ConfigurationError):
-        model.fit(str(data), target_accuracy=1.5)
+        model.fit(train=s.train, val=s.val, target_accuracy=1.5)
     with pytest.raises(ConfigurationError):
-        model.fit(str(data), target_accuracy=0.0)
+        model.fit(train=s.train, val=s.val, target_accuracy=0.0)
     with pytest.raises(ConfigurationError):
-        model.fit(str(data), max_time_seconds=-2.0)
+        model.fit(train=s.train, val=s.val, max_time_seconds=-2.0)
     # Validation happens before any fitting work; model stays untouched.
     assert model.state == "new"
 
@@ -263,18 +271,23 @@ def _strip_times(schedule: dict) -> dict:
 
 def test_scheduled_fit_is_reproducible(tmp_path):
     data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
+    from vyntri.data import split
+    s1 = split(str(data), train=0.7, test=0.2, seed=42)
+    s2 = split(str(data), train=0.7, test=0.2, seed=42)
     m1 = _fast_model(tmp_path)
-    m1.fit(str(data), target_accuracy=0.05)
+    m1.fit(train=s1.train, val=s1.val, target_accuracy=0.05)
     m2 = _fast_model(tmp_path)
-    m2.fit(str(data), target_accuracy=0.05)
+    m2.fit(train=s2.train, val=s2.val, target_accuracy=0.05)
     assert _strip_times(m1.metadata_["schedule"]) == _strip_times(m2.metadata_["schedule"])
     assert m1.validation_accuracy_ == m2.validation_accuracy_
 
 
 def test_schedule_survives_save_load(tmp_path):
     data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
+    from vyntri.data import split
+    s = split(str(data), train=0.7, test=0.2, seed=42)
     model = _fast_model(tmp_path)
-    model.fit(str(data), target_accuracy=0.05)
+    model.fit(train=s.train, val=s.val, target_accuracy=0.05)
     saved = model.save(str(tmp_path / "model.vyntri"))
     loaded = Vyntri.load(saved)
     assert loaded.metadata_["schedule"] == model.metadata_["schedule"]

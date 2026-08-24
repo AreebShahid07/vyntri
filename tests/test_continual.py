@@ -294,10 +294,10 @@ def test_update_does_not_retain_raw_features(tmp_path):
     ), "model must not retain raw feature matrices"
 
 
-def test_whitening_none_update(tmp_path):
+def test_adaptation_none_update(tmp_path):
     batch_a = make_image_dataset(tmp_path / "a", classes=("red", "green"), per_class=8, seed=0)
     batch_b = make_image_dataset(tmp_path / "b", classes=("blue",), per_class=6, seed=5)
-    model = Vyntri(whitening="none", shrinkage="none", seed=0, num_workers=0).fit(str(batch_a))
+    model = Vyntri(adaptation="none", shrinkage="none", seed=0, num_workers=0).fit(str(batch_a))
     result = model.update(str(batch_b))
     assert result.new_classes == ["blue"]
     assert model.projection_ is None

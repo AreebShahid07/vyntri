@@ -26,8 +26,10 @@ def test_fit_and_evaluate_pipeline(tmp_path):
     data = make_image_dataset(tmp_path / "train_data", classes=("red", "green", "blue", "yellow"), per_class=8)
     test = make_image_dataset(tmp_path / "test_data", classes=("red", "green", "blue", "yellow"), per_class=5, seed=99)
 
+    from vyntri.data import split
+    s = split(str(data), train=0.7, test=0.2, seed=42)
     model = _fast_model(tmp_path)
-    model.fit(str(data))
+    model.fit(train=s.train, val=s.val)
     assert model.state == "fitted"
     assert model.validation_accuracy_ is not None
     assert model.validation_accuracy_ >= 0.75
@@ -90,8 +92,10 @@ def test_resnet18_backbone_pipeline(tmp_path):
     data = make_image_dataset(tmp_path / "train_data", classes=("red", "green", "blue", "yellow"), per_class=8)
     test = make_image_dataset(tmp_path / "test_data", classes=("red", "green", "blue", "yellow"), per_class=5, seed=99)
 
+    from vyntri.data import split
+    s = split(str(data), train=0.7, test=0.2, seed=42)
     model = _fast_model(tmp_path, backbone="resnet18")
-    model.fit(str(data))
+    model.fit(train=s.train, val=s.val)
     assert model.feature_dim_ == 512
     assert model.metadata_["backbone_id"].startswith("resnet18@")
     assert model.validation_accuracy_ >= 0.75
@@ -110,8 +114,10 @@ def test_resnet50_backbone_pipeline(tmp_path):
     data = make_image_dataset(tmp_path / "train_data", classes=("red", "green", "blue"), per_class=6)
     test = make_image_dataset(tmp_path / "test_data", classes=("red", "green", "blue"), per_class=4, seed=99)
 
+    from vyntri.data import split
+    s = split(str(data), train=0.7, test=0.2, seed=42)
     model = _fast_model(tmp_path, backbone="resnet50")
-    model.fit(str(data))
+    model.fit(train=s.train, val=s.val)
     assert model.feature_dim_ == 2048
     assert model.metadata_["backbone_id"].startswith("resnet50@")
     assert model.validation_accuracy_ >= 0.75
@@ -169,7 +175,7 @@ def test_analyze(tmp_path):
     assert result.min_class_size == 6
     assert result.max_class_size == 6
     assert result.layout == "folder_per_class"
-    assert "train" in result.split and "val" in result.split
+    assert "total" in result.split  # val_fraction=0.0 -> no hypothetical split
 
 
 def test_summary_after_fit(tmp_path):
@@ -226,12 +232,13 @@ def test_predict_missing_file_raises(tmp_path):
         model.predict(str(tmp_path / "missing.jpg"))
 
 
-def test_whitening_none_pipeline(tmp_path):
+def test_adaptation_none_pipeline(tmp_path):
     data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
-    model = Vyntri(whitening="none", shrinkage="none", seed=0)
+    model = Vyntri(adaptation="none", shrinkage="none", seed=0)
     model.fit(str(data))
     assert model.projection_ is None
-    assert model.validation_accuracy_ >= 0.75
+    # Single folder = all training, no validation.
+    assert model.validation_accuracy_ is None
     result = model.evaluate(str(data))
     assert result.accuracy >= 0.8
 

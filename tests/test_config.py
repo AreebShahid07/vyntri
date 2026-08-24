@@ -14,7 +14,7 @@ from vyntri.exceptions import ConfigurationError
 def test_defaults():
     cfg = Config()
     assert cfg.backbone == "mobilenet_v3_small"
-    assert cfg.whitening == "fk"
+    assert cfg.adaptation == "fk"
     assert cfg.shrinkage == "diagonal"
     assert cfg.regularization == 1e-4
     assert cfg.seed == 42
@@ -24,7 +24,7 @@ def test_invalid_values_rejected():
     with pytest.raises(ConfigurationError):
         Config(backbone="efficientnet_b0")  # not in the registry
     with pytest.raises(ConfigurationError):
-        Config(whitening="lda")
+        Config(adaptation="lda")
     with pytest.raises(ConfigurationError):
         Config(shrinkage="pooled")
     with pytest.raises(ConfigurationError):
@@ -49,7 +49,7 @@ def test_to_dict_roundtrip():
 
 def test_unknown_kwarg_raises_configuration_error():
     with pytest.raises(ConfigurationError, match="Unknown configuration parameter"):
-        Vyntri(whitening="fk", no_such_option=True)
+        Vyntri(adaptation="fk", no_such_option=True)
 
 
 def test_resnet18_backbone_accepted():
@@ -61,7 +61,7 @@ def test_resnet18_backbone_accepted():
 def test_advanced_user_config():
     model = Vyntri(
         backbone="mobilenet_v3_small",
-        whitening="fk",
+        adaptation="fk",
         shrinkage="diagonal",
         shrinkage_alpha=0.25,
         regularization=1e-3,
@@ -131,8 +131,8 @@ def test_cache_relevant_keys():
     assert keys["dtype"] == "float32"
 
 
-def test_interaction_notes_whitening_none():
-    cfg = Config(whitening="none", shrinkage="diagonal")
+def test_interaction_notes_adaptation_none():
+    cfg = Config(adaptation="none", shrinkage="diagonal")
     notes = cfg.interaction_notes()
     assert any("shrinkage" in n and "ignored" in n for n in notes)
 

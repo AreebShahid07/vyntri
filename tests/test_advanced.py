@@ -196,17 +196,17 @@ def test_fk_projection_with_ledoit_wolf():
 def test_config_accepts_advanced_values():
     from vyntri import Config
 
-    cfg = Config(whitening="slce", shrinkage="ledoit_wolf")
-    assert cfg.whitening == "slce"
+    cfg = Config(adaptation="slce", shrinkage="ledoit_wolf")
+    assert cfg.adaptation == "slce"
     assert cfg.shrinkage == "ledoit_wolf"
     with pytest.raises(ConfigurationError):
-        Config(whitening="lda")
+        Config(adaptation="lda")
     with pytest.raises(ConfigurationError):
         Config(shrinkage="pooled")
     notes = " ".join(cfg.interaction_notes())
     assert "ledoit_wolf" in notes and "slce" in notes
     # describe() documents the new values.
-    assert "slce" in Config.describe()["whitening"]["description"]
+    assert "slce" in Config.describe()["adaptation"]["description"]
     assert "ledoit_wolf" in Config.describe()["shrinkage"]["description"]
 
 
@@ -219,11 +219,13 @@ def _fast_model(tmp_path, **kwargs):
 
 def test_slce_model_pipeline_and_save_load(tmp_path):
     data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
-    model = _fast_model(tmp_path, whitening="slce", shrinkage="none")
-    model.fit(str(data), progress=False)
+    from vyntri.data import split
+    s = split(str(data), train=0.7, test=0.2, seed=42)
+    model = _fast_model(tmp_path, adaptation="slce", shrinkage="none")
+    model.fit(train=s.train, val=s.val, progress=False)
     assert type(model.projection_).__name__ == "SLCEProjection"
     assert model.validation_accuracy_ >= 0.9
-    assert model.evaluate(str(data)).accuracy >= 0.9
+    assert model.evaluate(s.test).accuracy >= 0.9
 
     saved = model.save(str(tmp_path / "slce.vyntri"))
     loaded = Vyntri.load(saved)
@@ -234,19 +236,21 @@ def test_slce_model_pipeline_and_save_load(tmp_path):
 
 def test_slce_update_rejected_clearly(tmp_path):
     data = make_image_dataset(tmp_path / "data", classes=("red", "green"), per_class=6)
-    model = _fast_model(tmp_path, whitening="slce", shrinkage="none").fit(str(data), progress=False)
-    with pytest.raises(ConfigurationError, match="whitening='slce'"):
+    model = _fast_model(tmp_path, adaptation="slce", shrinkage="none").fit(str(data), progress=False)
+    with pytest.raises(ConfigurationError, match="adaptation='slce'"):
         model.update(str(data))
 
 
 def test_ledoit_wolf_model_pipeline(tmp_path):
     data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
+    from vyntri.data import split
+    s = split(str(data), train=0.7, test=0.2, seed=42)
     model = _fast_model(tmp_path, shrinkage="ledoit_wolf")
-    model.fit(str(data), progress=False)
+    model.fit(train=s.train, val=s.val, progress=False)
     assert model.projection_.shrinkage_alpha_ is not None
     assert 0.0 <= model.projection_.shrinkage_alpha_ <= 1.0
     assert model.validation_accuracy_ >= 0.9
-    assert model.evaluate(str(data)).accuracy >= 0.9
+    assert model.evaluate(s.test).accuracy >= 0.9
 
     saved = model.save(str(tmp_path / "lw.vyntri"))
     loaded = Vyntri.load(saved)

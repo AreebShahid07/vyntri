@@ -8,7 +8,7 @@ from vyntri.data import split
 
 s = split("./my-dataset", train=0.7, test=0.2, seed=42)
 model = Vyntri()
-model.fit(s)
+model.fit(train=s.train, val=s.val)
 model.predict("./image.jpg")  # Prediction(label=cat, confidence=0.94)
 ```
 
@@ -70,11 +70,11 @@ my-dataset/
 from vyntri import Vyntri
 from vyntri.data import split
 
-# Create an explicit train/test split (no files copied)
+# Create an explicit train/val/test split (no files copied)
 s = split("./my-dataset", train=0.7, test=0.2, seed=42)
 
 model = Vyntri()
-model.fit(s)
+model.fit(train=s.train, val=s.val)
 
 result = model.predict("./test-photo.jpg")
 print(result.label)       # cats
@@ -175,13 +175,13 @@ from vyntri.data import split
 # All parameters can be passed directly as kwargs
 model = Vyntri(
     backbone="auto",
-    whitening="fk",
+    adaptation="fk",
     shrinkage="diagonal",
     cache_dir="./vyntri-cache",
 )
 
-s = split("./dataset", train=0.7, val=0.1, test=0.2, seed=42)
-model.fit(s)
+s = split("./dataset", train=0.7, test=0.2, seed=42)
+model.fit(train=s.train, val=s.val)
 ```
 
 ```python
@@ -193,9 +193,9 @@ Config.describe()  # Returns structured docs for all parameters
 | Group | Options | What they control |
 |---|---|---|
 | **Backbone** | backbone | Feature extraction model |
-| **Projection** | whitening, shrinkage, shrinkage_alpha, projection_dim | Dim reduction |
+| **Projection** | adaptation, shrinkage, shrinkage_alpha, projection_dim | Dim reduction |
 | **Classifier** | regularization | Ridge classification strength |
-| **Validation** | val_fraction | Legacy only — use `split()` instead |
+| **Validation** | val_fraction | Deprecated — use `split()` instead |
 | **Cache** | cache_dir, cache_enabled | Feature caching |
 | **Execution** | batch_size, num_workers, device, dtype | Runtime behavior |
 
@@ -223,8 +223,8 @@ For the highest accuracy on your specific domain:
 from vyntri.data import split
 
 s = split("./dataset", train=0.7, test=0.2, seed=42)
-model.fit(s)
-model.fine_tune(s.train, epochs=10, lr=1e-3, scope="last_layer")
+model.fit(train=s.train, val=s.val)
+model.fine_tune(s, epochs=10, lr=1e-3, scope="last_layer")
 ```
 
 | Scope | What unfreezes | When to use |
@@ -243,7 +243,7 @@ model.fine_tune(s.train, epochs=10, lr=1e-3, scope="last_layer")
 |---|---|
 | `vyntri.data.split(path, train, test, seed)` | Create explicit train/val/test split |
 | Vyntri(**kwargs) | Create model instance |
-| model.fit(split_result or path) | Fit on dataset |
+| model.fit(train=..., val=...) | Fit on dataset (accepts FolderDataset, Path, or str) |
 | model.predict(image) | Classify single image |
 | model.predict_batch(images) | Batch classify |
 | model.evaluate(path or FolderDataset) | Evaluate on test set |
@@ -276,7 +276,7 @@ from vyntri.data import split
 
 s = split("./flowers", train=0.7, test=0.2, seed=42)
 model = Vyntri()
-model.fit(s)
+model.fit(train=s.train, val=s.val)
 print(model.classes_)  # ["daisy", "rose", "sunflower", "tulip"]
 
 result = model.predict("./test-rose.jpg")
@@ -292,7 +292,7 @@ from vyntri.data.dataset import FolderDataset
 
 s = split("./dataset-v1", train=0.7, test=0.2, seed=42)
 model = Vyntri()
-model.fit(s)
+model.fit(train=s.train, val=s.val)
 
 # update() accepts FolderDataset, Path, or string
 new_data = FolderDataset("./dataset-v2")
@@ -308,7 +308,7 @@ from vyntri.data import split
 s = split("./dataset", train=0.7, test=0.2, seed=42)
 for name, bb in [("mobile", "mobilenet_v3_small"), ("resnet", "resnet50")]:
     model = Vyntri(backbone=bb)
-    model.fit(s)
+    model.fit(train=s.train, val=s.val)
     print(name, model.validation_accuracy_)
 ```
 
@@ -328,27 +328,33 @@ pip install vyntri
 
 ## Migrating from v1.1.x
 
-### v1.2.0: Explicit dataset splitting
+### v1.4.0: Explicit dataset roles and adaptation
 
-`vyntri.data.split()` replaces implicit automatic splitting. Passing a folder-per-class path directly to `fit()` still works but emits a `DeprecationWarning`.
+`fit()` now requires explicit `train=` and optional `val=` parameters. `SplitResult` is no longer accepted directly — use `s.train` and `s.val` explicitly. `adaptation=` replaces `whitening=` as the canonical config name (old name still works with deprecation warning).
 
 ```python
-# Old (deprecated)
-model.fit("./my-dataset")
-
-# New (recommended)
-from vyntri.data import split
+# v1.3.x (deprecated)
 s = split("./my-dataset", train=0.7, test=0.2, seed=42)
+model = Vyntri(whitening="fk")
 model.fit(s)
+
+# v1.4.0 (recommended)
+s = split("./my-dataset", train=0.7, test=0.2, seed=42)
+model = Vyntri(adaptation="fk")
+model.fit(train=s.train, val=s.val)
 ```
+
+### v1.2.0: Explicit dataset splitting
+
+`vyntri.data.split()` replaces implicit automatic splitting.
 
 ### v1.3.0: API consistency and stability
 
-- `update()`, `fine_tune()`, and `analyze()` now accept `FolderDataset`, `Path`, or path strings (matching `fit()`).
-- `save()`/`load()` preserves training history and class registry across roundtrips.
-- `loaded.state` now reflects the pre-save state (`"fitted"`, `"updated"`, or `"fine_tuned"`) instead of always `"loaded"`.
-- Scheduled fit with no validation set no longer crashes (gracefully skips gradient refinement).
-- Corrupt image files now raise a clear `DatasetError` instead of a raw PIL traceback.
+- `update()`, `fine_tune()`, and `analyze()` accept `FolderDataset`, `Path`, or strings.
+- `save()`/`load()` preserves training history and class registry.
+- `loaded.state` reflects the pre-save state (`"fitted"`, `"updated"`, or `"fine_tuned"`).
+- Scheduled fit with no validation set no longer crashes.
+- Corrupt images raise `DatasetError` instead of raw PIL tracebacks.
 
 ---
 

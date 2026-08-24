@@ -35,7 +35,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from .backbones import available_backbones
 from .exceptions import ConfigurationError
 
-VALID_WHITENING = ("fk", "slce", "none")
+VALID_ADAPTATION = ("fk", "slce", "none")
 VALID_SHRINKAGE = ("diagonal", "ledoit_wolf", "none")
 VALID_DEVICES = ("auto", "cpu", "cuda")
 VALID_DTYPES = ("float32", "float64")
@@ -64,10 +64,10 @@ _PARAM_META: Dict[str, Dict[str, Any]] = {
         "backbones are slower to extract on CPU but higher capacity. 'auto' "
         "costs one extraction per candidate on the first run.",
     },
-    "whitening": {
+    "adaptation": {
         "type": "str",
         "default": "fk",
-        "valid_values": VALID_WHITENING,
+        "valid_values": VALID_ADAPTATION,
         "description": "Feature projection: 'fk' (FK/discriminative whitening, default), "
         "'slce' (supervised linear centroid-encoder, v0.8, advanced), or "
         "'none' (raw features).",
@@ -85,7 +85,7 @@ _PARAM_META: Dict[str, Dict[str, Any]] = {
         "toward scaled identity, Ledoit & Wolf 2004), or 'none'.",
         "example": "ledoit_wolf",
         "cache_implications": "None — projection is fitted, not cached.",
-        "interaction": "Only applies when whitening='fk'. With whitening='none' "
+        "interaction": "Only applies when adaptation='fk'. With adaptation='none' "
         "or 'slce', ignored. 'ledoit_wolf' needs raw features (not the "
         "statistics-only update path) and ignores shrinkage_alpha.",
     },
@@ -97,7 +97,7 @@ _PARAM_META: Dict[str, Dict[str, Any]] = {
         "when shrinkage='ledoit_wolf' (the intensity is data-estimated).",
         "example": 0.25,
         "cache_implications": "None — projection is fitted, not cached.",
-        "interaction": "Only meaningful when shrinkage in ('diagonal',) and whitening='fk'.",
+        "interaction": "Only meaningful when shrinkage in ('diagonal',) and adaptation='fk'.",
     },
     "regularization": {
         "type": "float",
@@ -231,7 +231,7 @@ class Config:
     Interaction notes
     -----------------
     - ``shrinkage`` applies to the within-class covariance used by FK
-      whitening. With ``whitening="none"`` it has no effect (documented).
+      whitening. With ``adaptation="none"`` it has no effect (documented).
     - ``projection_dim=None`` resolves to ``min(128, feature_dim, C-1)`` at
       fit time; FK can never keep more than ``C-1`` discriminative directions.
     - ``dtype`` is the feature *storage* dtype. Internal solves are always
@@ -247,8 +247,8 @@ class Config:
     analytic pipeline on the validation split, and selects the winner
     (validation-only; the test split is never used)."""
 
-    whitening: str = "fk"
-    """Feature projection: ``"fk"`` (FK/discriminative whitening, default),
+    adaptation: str = "fk"
+    """Feature adaptation: ``"fk"`` (FK/discriminative whitening, default),
     ``"slce"`` (supervised linear centroid-encoder, v0.8, advanced), or
     ``"none"`` (raw features). Cache implications: none."""
 
@@ -256,7 +256,7 @@ class Config:
     """Covariance shrinkage target for the FK within-class covariance:
     ``"diagonal"`` (default), ``"ledoit_wolf"`` (v0.8, data-estimated
     intensity toward scaled identity, Ledoit & Wolf 2004), or ``"none"``.
-    No effect without ``whitening="fk"``."""
+    No effect without ``adaptation="fk"``."""
 
     shrinkage_alpha: float = 0.5
     """Shrinkage intensity in [0, 1]: ``(1 - alpha) * S_W + alpha * T``.
@@ -301,8 +301,11 @@ class Config:
     num_workers: int = 0
     """DataLoader workers for extraction (0 = main process; safest default)."""
 
-    val_fraction: float = 0.2
-    """Fraction of a single-folder dataset held out for validation at fit."""
+    val_fraction: float = 0.0
+    """.. deprecated:: 1.4.0
+    Use ``vyntri.data.split()`` to create explicit train/val/test roles.
+    ``fit()`` no longer performs implicit splitting.
+    """
 
     input_size: int = 224
     """Center-crop size fed to the backbone (ImageNet preprocessing)."""
@@ -334,15 +337,15 @@ class Config:
                 f"Invalid backbone {self.backbone!r}. Available backbones: "
                 f"{available_backbones()}, or 'auto' (v0.7) to select at fit time."
             )
-        if self.whitening not in VALID_WHITENING:
+        if self.adaptation not in VALID_ADAPTATION:
             raise ConfigurationError(
-                f"Invalid whitening {self.whitening!r}. Valid values: {VALID_WHITENING}. "
+                f"Invalid adaptation {self.adaptation!r}. Valid values: {VALID_ADAPTATION}. "
                 "Use 'fk' (default) or 'none'."
             )
         if self.shrinkage not in VALID_SHRINKAGE:
             raise ConfigurationError(
                 f"Invalid shrinkage {self.shrinkage!r}. Valid values: {VALID_SHRINKAGE}. "
-                "v0.1 ships 'diagonal' (default) and 'none'."
+                "'diagonal' (default), 'ledoit_wolf', and 'none' are available."
             )
         if not 0.0 <= self.shrinkage_alpha <= 1.0:
             raise ConfigurationError(
@@ -372,9 +375,18 @@ class Config:
             raise ConfigurationError(
                 f"floor_ratio must be > 0, got {self.floor_ratio}."
             )
-        if not 0.0 < self.val_fraction < 1.0:
+        if self.val_fraction < 0.0 or self.val_fraction >= 1.0:
             raise ConfigurationError(
-                f"val_fraction must be in (0, 1), got {self.val_fraction}."
+                f"val_fraction must be in [0, 1), got {self.val_fraction}."
+            )
+        if self.val_fraction > 0.0:
+            import warnings as _warnings
+            _warnings.warn(
+                "val_fraction is deprecated as a fit-time splitting mechanism. "
+                "Use vyntri.data.split() to create explicit train/val/test roles. "
+                "val_fraction will be removed in a future release.",
+                DeprecationWarning,
+                stacklevel=2,
             )
         if self.batch_size < 1:
             raise ConfigurationError(f"batch_size must be >= 1, got {self.batch_size}.")
@@ -394,9 +406,26 @@ class Config:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Config":
-        """Build a validated Config from a dict (unknown keys ignored)."""
+        """Build a validated Config from a dict (unknown keys ignored).
+
+        Migrates the deprecated ``whitening`` key to ``adaptation``.
+        Raises ``ConfigurationError`` if both ``whitening`` and ``adaptation``
+        are present with conflicting values.
+        """
         known = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in data.items() if k in known})
+        if "whitening" in data and "adaptation" in data:
+            from vyntri.exceptions import ConfigurationError
+            raise ConfigurationError(
+                "Cannot specify both 'adaptation' and deprecated 'whitening' "
+                "in serialized config. Use only 'adaptation'."
+            )
+        migrated = {}
+        for k, v in data.items():
+            if k == "whitening" and "adaptation" not in data:
+                migrated["adaptation"] = v
+            elif k in known:
+                migrated[k] = v
+        return cls(**migrated)
 
     def to_json(self, indent: int = 2) -> str:
         """Serialize the configuration to a JSON string (§50)."""
@@ -458,9 +487,9 @@ class Config:
         values interact (e.g., shrinkage is ignored when whitening='none').
         """
         notes: List[str] = []
-        if self.whitening in ("none", "slce") and self.shrinkage != "none":
+        if self.adaptation in ("none", "slce") and self.shrinkage != "none":
             notes.append(
-                f"shrinkage={self.shrinkage!r} is ignored because whitening={self.whitening!r}. "
+                f"shrinkage={self.shrinkage!r} is ignored because adaptation={self.adaptation!r}. "
                 "Shrinkage only applies to the FK within-class covariance."
             )
         if self.shrinkage == "ledoit_wolf":
@@ -470,9 +499,9 @@ class Config:
                 "statistics-only continual path) cannot re-estimate it -- re-fit "
                 "or use shrinkage='diagonal'."
             )
-        if self.whitening == "slce":
+        if self.adaptation == "slce":
             notes.append(
-                "whitening='slce' (v0.8, advanced) is not supported by the "
+                "adaptation='slce' (v0.8, advanced) is not supported by the "
                 "statistics-only model.update() path; re-fit to continue analytic "
                 "continual learning."
             )
@@ -506,7 +535,7 @@ class Config:
     _CRITICAL_EXTRACT = frozenset({"backbone", "dtype", "input_size"})
     # Parameters that require re-fitting the projection when changed.
     _CRITICAL_FIT = frozenset({
-        "whitening", "shrinkage", "shrinkage_alpha", "projection_dim",
+        "adaptation", "shrinkage", "shrinkage_alpha", "projection_dim",
         "regularization", "eigenvalue_floor", "floor_ratio",
     })
 

@@ -16,13 +16,13 @@ from conftest import make_image_dataset, make_split_dataset
 
 
 def test_version_is_1_3_0():
-    assert __version__ == "1.3.2"
+    assert __version__ == "1.4.0"
 
 
 def test_config_defaults():
     cfg = Config()
     assert cfg.backbone == "mobilenet_v3_small"
-    assert cfg.whitening == "fk"
+    assert cfg.adaptation == "fk"
     assert cfg.shrinkage == "diagonal"
     assert cfg.regularization == 1e-4
 
@@ -36,9 +36,11 @@ def test_full_lifecycle(tmp_path):
         tmp_path / "test", classes=("red", "green", "blue"), per_class=4, seed=99
     )
 
-    # Fit
+    # Fit with explicit split
+    from vyntri.data import split
+    s = split(str(data), train=0.7, test=0.2, seed=42)
     model = Vyntri(seed=0, num_workers=0)
-    model.fit(str(data), progress=False)
+    model.fit(train=s.train, val=s.val, progress=False)
     assert model.state == "fitted"
     assert model.validation_accuracy_ >= 0.75
 
@@ -132,11 +134,11 @@ def test_operations_before_fit_rejected():
         model.fine_tune(".")
 
 
-def test_whitening_none_pipeline(tmp_path):
+def test_adaptation_none_pipeline(tmp_path):
     data = make_image_dataset(
         tmp_path / "data", classes=("red", "green"), per_class=8
     )
-    model = Vyntri(whitening="none", shrinkage="none", seed=0, num_workers=0)
+    model = Vyntri(adaptation="none", shrinkage="none", seed=0, num_workers=0)
     model.fit(str(data))
     assert model.projection_ is None
     assert model.predict(str(data / "red" / "red_00.png")).label == "red"

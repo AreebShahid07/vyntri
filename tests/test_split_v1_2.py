@@ -182,8 +182,19 @@ def _make_mock_matrix(ds):
     )
 
 
-def test_fit_accepts_split_result(tiny_dataset):
-    """fit(SplitResult) works and uses train+val from the split."""
+def test_fit_rejects_split_result_directly(tiny_dataset):
+    """fit(SplitResult) must raise DatasetError in v1.4.0."""
+    from vyntri.model import Vyntri
+    from vyntri.exceptions import DatasetError
+
+    s = split(str(tiny_dataset))
+    model = Vyntri()
+    with pytest.raises(DatasetError, match="no longer accepts SplitResult"):
+        model.fit(s)
+
+
+def test_fit_accepts_split_result_explicit_roles(tiny_dataset):
+    """fit(train=s.train, val=s.val) works."""
     from unittest.mock import patch
     from vyntri.model import Vyntri
 
@@ -193,13 +204,13 @@ def test_fit_accepts_split_result(tiny_dataset):
     val_matrix = _make_mock_matrix(s.val)
     with patch.object(model, "_extract") as mock_extract:
         mock_extract.side_effect = [(train_matrix, False), (val_matrix, False)]
-        model.fit(s)
+        model.fit(train=s.train, val=s.val)
     assert model.state == "fitted"
     assert len(model.classes_) > 0
 
 
 def test_fit_split_result_uses_val(tiny_dataset):
-    """fit(SplitResult) uses s.val for validation, not re-splitting."""
+    """fit(train=s.train, val=s.val) uses s.val for validation."""
     from unittest.mock import patch
     from vyntri.model import Vyntri
 
@@ -210,13 +221,13 @@ def test_fit_split_result_uses_val(tiny_dataset):
     val_matrix = _make_mock_matrix(s.val)
     with patch.object(model, "_extract") as mock_extract:
         mock_extract.side_effect = [(train_matrix, False), (val_matrix, False)]
-        model.fit(s)
+        model.fit(train=s.train, val=s.val)
     # validation_accuracy_ should be computed (val exists)
     assert model.validation_accuracy_ is not None
 
 
 def test_fit_split_result_without_val_does_not_split(tiny_dataset):
-    """fit(SplitResult) with val=None does NOT re-split."""
+    """fit(train=s.train) with no val does NOT split."""
     from unittest.mock import patch
     from vyntri.model import Vyntri
 
@@ -226,7 +237,7 @@ def test_fit_split_result_without_val_does_not_split(tiny_dataset):
     train_matrix = _make_mock_matrix(s.train)
     with patch.object(model, "_extract") as mock_extract:
         mock_extract.return_value = (train_matrix, False)
-        model.fit(s)
+        model.fit(train=s.train)
     # validation_accuracy_ should be None (no val)
     assert model.validation_accuracy_ is None
     # _extract should be called exactly once (no val extraction)
@@ -249,7 +260,7 @@ def test_fit_folder_dataset_without_validation(tiny_dataset):
 
 
 def test_fit_folder_dataset_with_val_dataset(tiny_dataset):
-    """fit(FolderDataset, val_dataset=...) uses the explicit val."""
+    """fit(train=FolderDataset, val=FolderDataset) uses the explicit val."""
     from unittest.mock import patch
     from vyntri.model import Vyntri
 
@@ -259,7 +270,7 @@ def test_fit_folder_dataset_with_val_dataset(tiny_dataset):
     val_matrix = _make_mock_matrix(s.val)
     with patch.object(model, "_extract") as mock_extract:
         mock_extract.side_effect = [(train_matrix, False), (val_matrix, False)]
-        model.fit(s.train, val_dataset=s.val)
+        model.fit(train=s.train, val=s.val)
     assert model.validation_accuracy_ is not None
 
 
@@ -274,7 +285,7 @@ def test_evaluate_accepts_folder_dataset(tiny_dataset):
     val_matrix = _make_mock_matrix(s.val)
     with patch.object(model, "_extract") as mock_extract:
         mock_extract.side_effect = [(train_matrix, False), (val_matrix, False)]
-        model.fit(s)
+        model.fit(train=s.train, val=s.val)
     # Now evaluate with a FolderDataset
     test_matrix = _make_mock_matrix(s.test)
     with patch.object(model, "_extract", return_value=(test_matrix, False)):
@@ -282,9 +293,9 @@ def test_evaluate_accepts_folder_dataset(tiny_dataset):
     assert result.n_samples == len(s.test)
 
 
-def test_fit_path_deprecation_warning(tiny_dataset):
-    """fit() with folder-per-class path emits DeprecationWarning."""
-    from unittest.mock import patch, MagicMock
+def test_fit_folder_per_class_uses_all_as_training(tiny_dataset):
+    """fit(str(path)) with folder-per-class uses ALL images as training."""
+    from unittest.mock import patch
     from vyntri.model import Vyntri
     from vyntri.features import FeatureMatrix
 
@@ -302,14 +313,13 @@ def test_fit_path_deprecation_warning(tiny_dataset):
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
         with patch.object(model, "_extract", return_value=(mock_matrix, False)):
-            with patch.object(model, "_fit_scheduled", side_effect=RuntimeError("stop")):
-                try:
-                    model.fit(str(tiny_dataset))
-                except RuntimeError:
-                    pass  # We only care about the warning
-            dep = [x for x in w if issubclass(x.category, DeprecationWarning)]
-            assert len(dep) >= 1
-            assert "deprecated" in str(dep[0].message).lower()
+            model.fit(str(tiny_dataset))
+        # No implicit split deprecation warning — all images are training data.
+        dep = [x for x in w if issubclass(x.category, DeprecationWarning)
+               and "split" in str(x.message).lower()]
+        assert len(dep) == 0, f"Unexpected deprecation warnings: {dep}"
+    assert model.state == "fitted"
+    assert model.validation_accuracy_ is None
 
 
 # ------------------------------------------------------------------
@@ -318,7 +328,7 @@ def test_fit_path_deprecation_warning(tiny_dataset):
 
 
 def test_fit_scheduled_accepts_split_result(tiny_dataset):
-    """fit(SplitResult, target_accuracy=...) routes to _fit_scheduled."""
+    """fit(train=s.train, val=s.val, target_accuracy=...) routes to _fit_scheduled."""
     from unittest.mock import patch
     from vyntri.model import Vyntri
 
@@ -329,7 +339,7 @@ def test_fit_scheduled_accepts_split_result(tiny_dataset):
     with patch.object(model, "_extract") as mock_extract, \
          patch.object(model, "_fit_scheduled") as mock_sched:
         mock_extract.side_effect = [(train_matrix, False), (val_matrix, False)]
-        model.fit(s, target_accuracy=0.99)
+        model.fit(train=s.train, val=s.val, target_accuracy=0.99)
     # _fit_scheduled should have been called (target_accuracy triggers it)
     assert mock_sched.called
     call_args, call_kwargs = mock_sched.call_args
@@ -343,14 +353,13 @@ def test_fit_scheduled_accepts_split_result(tiny_dataset):
 
 
 def test_fit_auto_backbone_without_validation_raises(tiny_dataset):
-    """backbone='auto' with SplitResult.val=None must raise DatasetError."""
-    from unittest.mock import patch
+    """backbone='auto' without val must raise DatasetError."""
     from vyntri.model import Vyntri
+    from vyntri.exceptions import DatasetError
 
     # Two-way split: no val
     s = split(str(tiny_dataset), train=0.8, test=0.2)
     assert s.val is None
     model = Vyntri(backbone="auto")
-    with pytest.raises(Exception):
-        # Auto backbone needs validation; should fail without val
-        model.fit(s)
+    with pytest.raises(DatasetError, match="backbone='auto' requires"):
+        model.fit(train=s.train)

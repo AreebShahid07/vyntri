@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vyntri"
-version = "1.3.2"
+version = "1.4.0"
 description = "Rapid analytic adaptation of pretrained vision representations, CPU-first."
 readme = "README.md"
 license = "MIT"

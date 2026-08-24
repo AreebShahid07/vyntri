@@ -14,6 +14,7 @@ import torch
 
 from vyntri import Vyntri
 from vyntri.adaptation import AnalyticRidge, FKProjection, SLCEProjection
+from vyntri.data import split
 from vyntri.evaluation import evaluate_classification
 from vyntri.exceptions import (
     AdaptationError,
@@ -456,15 +457,15 @@ class Test111_ClearCacheUsesFittedConfig:
 class Test111_StaleSelectionReset:
     def test_refit_resets_selection_result(self, tmp_path):
         """Re-fitting without 'auto' must clear stale selection_result_."""
-        data = make_image_dataset(
+        data = make_split_dataset(
             tmp_path / "data", classes=("red", "green", "blue"), per_class=8
         )
         model = Vyntri(seed=0, num_workers=0, backbone="auto")
-        model.fit(str(data), progress=False)
+        model.fit(train=str(data / "train"), val=str(data / "val"), progress=False)
         assert model.selection_result_ is not None
         # Re-fit with a fixed backbone (explicitly override 'auto').
         model.config = model.config.copy(backbone="mobilenet_v3_small")
-        model.fit(str(data), progress=False)
+        model.fit(train=str(data / "train"), progress=False)
         # selection_result_ must be None since we didn't use 'auto'.
         assert model.selection_result_ is None
 
@@ -603,10 +604,12 @@ class Test112_FinetuneNumWorkers:
         data = make_image_dataset(
             tmp_path / "data", classes=("red", "green", "blue"), per_class=8
         )
-        model = Vyntri(seed=0, num_workers=0).fit(str(data))
-        # Should work with num_workers=0 (default)
+        s = split(str(data), train=0.7, test=0.2, seed=0)
+        model = Vyntri(seed=0, num_workers=0)
+        model.fit(train=s.train, val=s.val, progress=False)
+        # Use split() result for fine_tune (needs train + val)
         result = model.fine_tune(
-            str(data), scope="last_layer", epochs=1,
+            s, scope="last_layer", epochs=1,
             batch_size=8, progress=False
         )
         assert result.gradient_steps > 0
@@ -656,7 +659,9 @@ class Test113_RNGPreservation:
         data = make_image_dataset(
             tmp_path / "data", classes=("red", "green", "blue"), per_class=8
         )
-        model = Vyntri(seed=0, num_workers=0).fit(str(data))
+        s = split(str(data), train=0.7, test=0.2, seed=0)
+        model = Vyntri(seed=0, num_workers=0)
+        model.fit(train=s.train, val=s.val, progress=False)
         torch.manual_seed(99)
         before = torch.randn(5).clone()
         torch.manual_seed(99)
@@ -665,7 +670,7 @@ class Test113_RNGPreservation:
 
         # Fine-tune should not change the sequence
         model.fine_tune(
-            str(data), scope="last_layer", epochs=1,
+            s, scope="last_layer", epochs=1,
             batch_size=8, progress=False
         )
         torch.manual_seed(99)
@@ -791,11 +796,11 @@ class Test114_ArtifactValidation:
 class Test114_SelectionStateLoad:
     def test_selection_result_restored_on_load(self, tmp_path):
         """selection_result_ must be restored from metadata on load."""
-        data = make_image_dataset(
+        data = make_split_dataset(
             tmp_path / "data", classes=("red", "green", "blue"), per_class=8
         )
         model = Vyntri(seed=0, num_workers=0, backbone="auto")
-        model.fit(str(data), progress=False)
+        model.fit(train=str(data / "train"), val=str(data / "val"), progress=False)
         assert model.selection_result_ is not None
         selected = model.selection_result_.selected
         path = model.save(str(tmp_path / "model.vyntri"))
@@ -820,7 +825,7 @@ class Test114_SLCEProjectionDimCap:
         data = make_image_dataset(
             tmp_path / "data", classes=("red", "green", "blue"), per_class=8
         )
-        model = Vyntri(seed=0, num_workers=0, whitening="slce")
+        model = Vyntri(seed=0, num_workers=0, adaptation="slce")
         model.fit(str(data), progress=False)
         # With 3 classes, effective rank should be <= min(128, feature_dim, 2)
         assert model.projection_.effective_rank_ <= 2

@@ -93,6 +93,19 @@ class Vyntri:
     """Rapid analytic adaptation of pretrained vision representations."""
 
     def __init__(self, **kwargs) -> None:
+        # Handle deprecated 'whitening' kwarg -> 'adaptation'.
+        if "whitening" in kwargs:
+            if "adaptation" in kwargs:
+                raise ConfigurationError(
+                    "Cannot specify both 'adaptation' and deprecated 'whitening'. "
+                    "Use only 'adaptation'."
+                )
+            warnings.warn(
+                "'whitening' is deprecated; use 'adaptation' instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            kwargs["adaptation"] = kwargs.pop("whitening")
         # Accept any Config field as a keyword (layer 3/4 control).
         try:
             self.config = Config(**kwargs)
@@ -153,11 +166,28 @@ class Vyntri:
     # ------------------------------------------------------------------
     # Shared dataset normalization
     # ------------------------------------------------------------------
+    def _resolve_fit_dataset(self, dataset, role: str = "train"):
+        """Resolve a fit() dataset argument to (FolderDataset, layout_label, path).
+
+        Accepts str, Path, or FolderDataset. Raises DatasetError for
+        invalid types.  For a single folder-per-class directory, ALL
+        images become training data (no implicit split).
+        """
+        if isinstance(dataset, FolderDataset):
+            return dataset, "folder_per_class", str(dataset.root.resolve())
+        path = str(Path(dataset).resolve())
+        layout = detect_layout(path)
+        if layout.kind == "explicit":
+            return layout.train, "explicit", path
+        # Single folder-per-class: all images are training data.
+        return layout.train, "folder_per_class", path
+
     def _resolve_dataset_input(self, dataset, val_dataset=None):
         """Normalize dataset input to (FolderDataset, Optional[FolderDataset], str).
 
         Accepts str, Path, FolderDataset, or SplitResult. For SplitResult,
         val_dataset is ignored (SplitResult carries its own val).
+        Used by update(), fine_tune(), and analyze() for backward compat.
         """
         if isinstance(dataset, SplitResult):
             return dataset.train, dataset.val, "split_result"
@@ -173,15 +203,7 @@ class Vyntri:
                     "a single folder-per-class layout and let Vyntri split it."
                 )
             return layout.train, layout.val, "explicit"
-        # Legacy folder-per-class: warn.
-        warnings.warn(
-            "Passing a folder-per-class path to fit()/update()/fine_tune() implicitly "
-            "creates a train/validation split. This behavior is deprecated and will be "
-            "removed in a future release. Use `from vyntri.data import split` and pass "
-            "the resulting SplitResult.",
-            DeprecationWarning,
-            stacklevel=3,
-        )
+        # Single folder: all images are training data.
         return layout.train, layout.train, "folder_per_class"
 
     # ------------------------------------------------------------------
@@ -214,7 +236,7 @@ class Vyntri:
 
         if layout_kind == "explicit" and not isinstance(dataset, FolderDataset):
             split = {k: len(v) for k, v in (("train", layout.train), ("val", layout.val), ("test", layout.test)) if v is not None}
-        else:
+        elif self.config.val_fraction > 0.0:
             folds = stratified_split(
                 ds.sample_ids,
                 ds.labels,
@@ -222,6 +244,8 @@ class Vyntri:
                 seed=self.config.seed,
             )
             split = {"train": int(len(folds[0])), "val": int(len(folds[1]))}
+        else:
+            split = {"total": len(ds)}
 
         warnings = list(layout.warnings) if not isinstance(dataset, FolderDataset) else []
         if dist and min(dist.values()) < 2:
@@ -288,6 +312,11 @@ class Vyntri:
                 train_matrix, _ = self._extract(extractor, cache, layout.train, cfg)
                 val_matrix, _ = self._extract(extractor, cache, layout.val, cfg)
             else:
+                if cfg.val_fraction <= 0.0:
+                    raise DatasetError(
+                        "backbone selection requires a validation dataset. "
+                        "Pass a path with explicit train/val/ layout, or set val_fraction > 0."
+                    )
                 full_matrix, _ = self._extract(extractor, cache, layout.train, cfg)
                 train_idx, val_idx = stratified_split(
                     full_matrix.sample_ids,
@@ -354,17 +383,19 @@ class Vyntri:
     # ------------------------------------------------------------------
     def fit(
         self,
-        dataset: Union[str, Path, FolderDataset, SplitResult],
+        train: Union[str, Path, FolderDataset],
         *,
-        val_dataset: Optional[FolderDataset] = None,
+        val: Optional[Union[str, Path, FolderDataset]] = None,
         target_accuracy: Optional[float] = None,
         max_time_seconds: Optional[float] = None,
         progress: bool = True,
     ) -> "Vyntri":
         """Adapt to a dataset (Master spec §19).
 
-        Accepts a path string, a :class:`FolderDataset`, or a
-        :class:`SplitResult` from :func:`vyntri.data.split`.
+        ``train`` is required and specifies the training data.
+        ``val`` is optional and specifies the validation data.
+        Passing a ``SplitResult`` directly is not accepted; extract
+        ``.train`` and ``.val`` explicitly.
 
         Steps: validate dataset -> resolve split -> load backbone -> extract
         frozen features (cached) -> fit projection -> apply shrinkage -> fit
@@ -373,15 +404,15 @@ class Vyntri:
 
         Parameters
         ----------
-        dataset : str, Path, FolderDataset, or SplitResult
-            The dataset to fit on.  When a ``SplitResult`` is given, its
-            ``.train`` and ``.val`` are used directly (never re-split).
-        val_dataset : FolderDataset, optional
-            Explicit validation set when ``dataset`` is a ``FolderDataset``.
-            Ignored when ``dataset`` is a ``SplitResult`` (which carries its
-            own validation set).
+        train : str, Path, or FolderDataset
+            Training dataset. All supplied images are training data.
+            Vyntri does not automatically create a validation split.
+        val : str, Path, or FolderDataset, optional
+            Validation dataset. Required for ``target_accuracy`` and
+            ``backbone='auto'``.
         target_accuracy : float, optional
             Stop when validation hits this accuracy (escalation scheduler).
+            Requires explicit validation.
         max_time_seconds : float, optional
             Maximum time budget for adaptation (after feature extraction).
         progress : bool
@@ -400,45 +431,49 @@ class Vyntri:
             )
         scheduled = target_accuracy is not None or max_time_seconds is not None
 
-        # --- Resolve dataset input to (train_ds, val_ds, dataset_path, layout_label) --
-        dataset_path: str
-        layout_label: str
-        if isinstance(dataset, SplitResult):
-            # Explicit split: use train/val directly, never re-split.
-            train_ds = dataset.train
-            val_ds = dataset.val
-            dataset_path = str(train_ds.root.resolve())
-            layout_label = "split_result"
-        elif isinstance(dataset, FolderDataset):
-            # Bare FolderDataset: use directly, val from kwarg.
-            train_ds = dataset
-            val_ds = val_dataset
-            dataset_path = str(train_ds.root.resolve())
-            layout_label = "folder_dataset"
-        else:
-            # String or Path path: detect layout.
-            dataset_path = str(Path(dataset).resolve())
-            layout = detect_layout(dataset_path)
-            if layout.kind == "explicit":
-                train_ds, val_ds = layout.train, layout.val
-                layout_label = "explicit"
-                if val_ds is None:
-                    raise DatasetError(
-                        f"Explicit split in {dataset_path} has no val/ folder. Provide val/ or use "
-                        "a single folder-per-class layout and let Vyntri split it."
-                    )
-            else:
-                # Deprecation: implicit splitting for folder-per-class.
-                warnings.warn(
-                    "Passing a folder-per-class path to fit() implicitly creates a "
-                    "train/validation split. This behavior is deprecated and will be "
-                    "removed in a future release. Use `from vyntri.data import split` "
-                    "and pass the resulting SplitResult to fit().",
-                    DeprecationWarning,
-                    stacklevel=2,
-                )
-                train_ds = val_ds = layout.train
-                layout_label = "folder_per_class"
+        # --- Reject SplitResult passed directly or as train= ---
+        if isinstance(train, SplitResult):
+            raise DatasetError(
+                "fit() no longer accepts SplitResult directly. Pass train=s.train "
+                "and val=s.val explicitly. Use s.test with evaluate()."
+            )
+        if isinstance(val, SplitResult):
+            raise DatasetError(
+                "fit() no longer accepts SplitResult for val=. Pass val=s.val "
+                "explicitly instead of the full SplitResult."
+            )
+
+        # --- Resolve train dataset ---
+        train_ds, layout_label, dataset_path = self._resolve_fit_dataset(train, role="train")
+
+        # --- Resolve val dataset (optional) ---
+        val_ds = None
+        if val is not None:
+            val_ds, _, _ = self._resolve_fit_dataset(val, role="val")
+        elif isinstance(train, FolderDataset):
+            # Bare FolderDataset without val: check if explicit layout has val.
+            pass  # val_ds stays None
+        elif not isinstance(train, FolderDataset):
+            # String/Path: check if explicit layout provides val.
+            train_path = str(Path(train).resolve())
+            layout = detect_layout(train_path)
+            if layout.kind == "explicit" and layout.val is not None:
+                val_ds = layout.val
+                dataset_path = str(layout.train.root.resolve())
+                train_ds = layout.train
+
+        # --- Validation-dependent feature requirements ---
+        has_val = val_ds is not None and val_ds is not train_ds
+        if target_accuracy is not None and not has_val:
+            raise DatasetError(
+                "target_accuracy requires an explicit validation dataset. "
+                "Pass val=... to fit(), or create one with vyntri.data.split()."
+            )
+        if cfg.backbone == "auto" and not has_val:
+            raise DatasetError(
+                "backbone='auto' requires an explicit validation dataset. "
+                "Pass val=... to fit(), or use vyntri.data.split()."
+            )
 
         # --- Snapshot current fitted state for transactional recovery ----
         _prev = {
@@ -466,16 +501,16 @@ class Vyntri:
             self.selection_result_ = None
             selection: Optional[SelectionResult] = None
             if cfg.backbone == "auto":
-                if isinstance(dataset, (SplitResult, FolderDataset)) or (
-                    val_ds is not None and val_ds is not train_ds
-                ):
-                    # Explicit split: use datasets directly.
+                if has_val:
+                    # Explicit validation: use datasets directly.
                     selection = self._select_backbone_from_datasets(
                         train_ds, val_ds, cfg, top_k=2
                     )
                 else:
-                    # Legacy path-based: use old select_backbone which handles internal split.
-                    selection = self.select_backbone(dataset_path, top_k=2)
+                    raise DatasetError(
+                        "backbone='auto' requires an explicit validation dataset. "
+                        "Pass val=... to fit(), or use vyntri.data.split()."
+                    )
                 self.selection_result_ = selection
                 cfg = cfg.copy(backbone=selection.selected)
 
@@ -500,49 +535,17 @@ class Vyntri:
             )
             cache = FeatureCache(cfg.cache_dir)
 
-            # Three cases for extraction:
-            # 1. Explicit validation (SplitResult.val, FolderDataset+val_dataset, explicit layout)
-            # 2. Legacy auto-split (folder-per-class path, val_ds is train_ds)
-            # 3. No validation (SplitResult with val=None, FolderDataset without val_dataset)
-            has_explicit_val = (
-                val_ds is not None
-                and val_ds is not train_ds
-            )
-            is_legacy_auto_split = (
-                not has_explicit_val
-                and val_ds is train_ds  # legacy path sets val_ds = train_ds
-                and not isinstance(dataset, (SplitResult, FolderDataset))
-            )
-
-            if has_explicit_val:
-                # Case 1: Explicit validation — extract train and val separately.
+            if has_val:
+                # Explicit validation — extract train and val separately.
                 train_matrix, train_hit = self._extract(extractor, cache, train_ds, cfg)
                 val_matrix, val_hit = self._extract(extractor, cache, val_ds, cfg)
                 img_train, img_val = train_ds, val_ds
                 if img_train.transform is None:
                     img_train.transform = get_transform(cfg.input_size)
-            elif is_legacy_auto_split:
-                # Case 2: Legacy folder-per-class path — auto-split internally.
-                full_matrix, full_hit = self._extract(extractor, cache, train_ds, cfg)
-                train_idx, val_idx = stratified_split(
-                    full_matrix.sample_ids,
-                    full_matrix.labels,
-                    fractions=(1.0 - cfg.val_fraction, cfg.val_fraction),
-                    seed=cfg.seed,
-                )
-                _validate_split_sizes(train_idx, val_idx, context="fit")
-                train_matrix = self._slice_matrix(full_matrix, train_idx)
-                val_matrix = self._slice_matrix(full_matrix, val_idx)
-                train_hit = val_hit = full_hit
-                if train_ds.transform is None:
-                    train_ds.transform = get_transform(cfg.input_size)
-                img_train = Subset(train_ds, train_idx)
-                img_val = Subset(train_ds, val_idx)
             else:
-                # Case 3: No validation — extract train only.
+                # No validation — extract train only.
                 train_matrix, train_hit = self._extract(extractor, cache, train_ds, cfg)
-                # Create a dummy val_matrix of zeros for downstream code that
-                # references val_matrix (scheduled path, validation metrics).
+                # Create a dummy val_matrix for downstream code.
                 val_matrix = FeatureMatrix(
                     features=np.zeros((0, train_matrix.feature_dim), dtype=train_matrix.features.dtype),
                     labels=np.array([], dtype=train_matrix.labels.dtype),
@@ -589,7 +592,7 @@ class Vyntri:
                 n_classes = len(train_matrix.class_names)
                 dim = cfg._resolved_projection_dim(self.feature_dim_, n_classes)
                 self.projection_ = make_projection(
-                    whitening=cfg.whitening,
+                    whitening=cfg.adaptation,
                     projection_dim=dim,
                     floor_ratio=cfg.floor_ratio,
                     eigenvalue_floor=cfg.eigenvalue_floor,
@@ -711,7 +714,7 @@ class Vyntri:
             target_accuracy=target_accuracy,
             max_time_s=max_time_seconds,
             seed=cfg.seed,
-            ladder=build_ladder(cfg.whitening),
+            ladder=build_ladder(cfg.adaptation),
         )
         artifacts: Dict[str, dict] = {}
         while True:
@@ -811,7 +814,7 @@ class Vyntri:
                 train_matrix.features,
                 train_matrix.labels,
                 cfg,
-                whitening=cfg.whitening,
+                whitening=cfg.adaptation,
                 projection_dim=dim,
             )
             acc = self._val_accuracy(proj, clf, val_matrix.features, val_matrix.labels)
@@ -889,7 +892,7 @@ class Vyntri:
 
     def _install_analytic_winner(self, winner, train_matrix, val_matrix, cfg, schedule) -> None:
         """Install the escalation scheduler's analytic winner (v0.6)."""
-        whitening = cfg.whitening if winner == "fk" else "none"
+        whitening = cfg.adaptation if winner == "fk" else "none"
         refit_s, refit_val_acc = self._install_analytic_state(
             train_matrix, val_matrix, cfg, whitening, schedule.best_accuracy
         )
@@ -899,7 +902,7 @@ class Vyntri:
     def _install_selected_winner(self, selection, train_matrix, val_matrix, cfg) -> None:
         """Install the auto-selected backbone's analytic fit (v0.7)."""
         refit_s, refit_val_acc = self._install_analytic_state(
-            train_matrix, val_matrix, cfg, cfg.whitening, selection.selected_accuracy
+            train_matrix, val_matrix, cfg, cfg.adaptation, selection.selected_accuracy
         )
         selection.refit_s = refit_s
         selection.refit_val_acc = refit_val_acc
@@ -1207,7 +1210,7 @@ class Vyntri:
             lines.append(f"Backbone: auto -> {self.backbone_name_} (selected)")
         else:
             lines.append(f"Backbone: {cfg.backbone}")
-        lines.append(f"Whitening: {cfg.whitening}")
+        lines.append(f"Adaptation: {cfg.adaptation}")
         lines.append(f"Shrinkage: {cfg.shrinkage} (alpha={cfg.shrinkage_alpha})")
         lines.append(f"Regularization: {cfg.regularization}")
         lines.append(f"Seed: {cfg.seed}")
@@ -1320,7 +1323,7 @@ class Vyntri:
         if proj_state is not None:
             # Reconstruct the projection from the *fitted resolved* config so
             # SLCE (v0.8) round-trips as SLCE and FK as FK.
-            whitening = resolved.get("whitening", config.whitening)
+            whitening = resolved.get("adaptation", resolved.get("whitening", config.adaptation))
             model.projection_ = make_projection(
                 whitening=whitening,
                 projection_dim=int(proj_state.get("projection_dim", config.projection_dim or 1)),
@@ -1447,12 +1450,12 @@ class Vyntri:
         # v0.8 advanced methods that need data beyond the sufficient
         # statistics cannot support statistics-only continual updates
         # (Master spec §26, §86): fail clearly instead of silently degrading.
-        if cfg.whitening == "slce":
+        if cfg.adaptation == "slce":
             raise ConfigurationError(
                 "model.update() requires the FK projection, but this model was "
-                "fitted with whitening='slce' (v0.8, advanced). SLCE is not "
+                "fitted with adaptation='slce' (v0.8, advanced). SLCE is not "
                 "supported by the statistics-only analytic update path. Re-fit "
-                "(model.fit) or use whitening='fk' for continual learning."
+                "(model.fit) or use adaptation='fk' for continual learning."
             )
         if cfg.shrinkage == "ledoit_wolf":
             raise ConfigurationError(
@@ -1648,14 +1651,20 @@ class Vyntri:
                 )
         elif isinstance(dataset, FolderDataset):
             full = dataset
-            train_idx, val_idx = stratified_split(
-                full.sample_ids, full.labels,
-                fractions=(1.0 - cfg.val_fraction, cfg.val_fraction),
-                seed=cfg.seed,
-            )
-            _validate_split_sizes(train_idx, val_idx, context="fine_tune")
-            train_ds = Subset(full, train_idx)
-            val_ds = Subset(full, val_idx)
+            if cfg.val_fraction > 0.0:
+                train_idx, val_idx = stratified_split(
+                    full.sample_ids, full.labels,
+                    fractions=(1.0 - cfg.val_fraction, cfg.val_fraction),
+                    seed=cfg.seed,
+                )
+                _validate_split_sizes(train_idx, val_idx, context="fine_tune")
+                train_ds = Subset(full, train_idx)
+                val_ds = Subset(full, val_idx)
+            else:
+                raise DatasetError(
+                    "fine_tune() requires a validation split for checkpoint selection. "
+                    "Use split() with val > 0, or provide a dataset with val/."
+                )
         else:
             layout = detect_layout(str(Path(dataset).resolve()))
             if layout.kind == "explicit":
@@ -1666,7 +1675,7 @@ class Vyntri:
                         f"Explicit split in {dataset} has no val/ folder. Provide val/ or use "
                         "a single folder-per-class layout and let Vyntri split it."
                     )
-            else:
+            elif cfg.val_fraction > 0.0:
                 warnings.warn(
                     "Passing a folder-per-class path to fine_tune() implicitly creates a "
                     "train/validation split. This behavior is deprecated. Use split() instead.",
@@ -1682,6 +1691,11 @@ class Vyntri:
                 _validate_split_sizes(train_idx, val_idx, context="fine_tune")
                 train_ds = Subset(full, train_idx)
                 val_ds = Subset(full, val_idx)
+            else:
+                raise DatasetError(
+                    "fine_tune() requires a validation split for checkpoint selection. "
+                    "Use split() with val > 0, or provide a dataset with val/."
+                )
 
         unknown = sorted(set(full.class_names) - set(self.classes_.tolist()))
         if unknown:
@@ -1890,8 +1904,8 @@ class Vyntri:
 
     def _print_fit_summary(self, train_matrix, from_cache: bool, total_s: float, selection=None) -> None:
         cfg = self._fitted_config()
-        proj_name = {"fk": "FK", "slce": "SLCE", "none": "none"}.get(cfg.whitening, cfg.whitening)
-        shrink_name = cfg.shrinkage if cfg.whitening == "fk" else "n/a"
+        proj_name = {"fk": "FK", "slce": "SLCE", "none": "none"}.get(cfg.adaptation, cfg.adaptation)
+        shrink_name = cfg.shrinkage if cfg.adaptation == "fk" else "n/a"
         print("Vyntri")
         print(f"Dataset: {self.metadata_['dataset']}")
         print(f"Classes: {len(self.classes_)}")

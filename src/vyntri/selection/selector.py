@@ -192,7 +192,7 @@ class BackboneSelector:
         n_classes = len(np.unique(train_l))
         dim = cfg._resolved_projection_dim(int(train_f.shape[1]), n_classes)
         proj = make_projection(
-            whitening=cfg.whitening,
+            whitening=cfg.adaptation,
             projection_dim=dim,
             floor_ratio=cfg.floor_ratio,
             eigenvalue_floor=cfg.eigenvalue_floor,

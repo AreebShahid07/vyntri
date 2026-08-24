@@ -84,7 +84,7 @@ def _candidates():
 
 
 def test_selector_ranks_by_score_and_validates_top_k():
-    cfg = Config(whitening="none", shrinkage="none")
+    cfg = Config(adaptation="none", shrinkage="none")
     selector = _StubSelector(cfg, {8: 0.5, 16: 0.9, 32: 0.8}, {8: 0.7, 16: 0.95, 32: 0.95})
     result = selector.select(_candidates())
     assert result.ranked == ["resnet18", "resnet50", "mobilenet_v3_small"]
@@ -97,7 +97,7 @@ def test_selector_ranks_by_score_and_validates_top_k():
 
 
 def test_selector_prefers_higher_validation_accuracy():
-    cfg = Config(whitening="none", shrinkage="none")
+    cfg = Config(adaptation="none", shrinkage="none")
     selector = _StubSelector(cfg, {8: 0.5, 16: 0.9, 32: 0.8}, {8: 0.7, 16: 0.9, 32: 0.98})
     result = selector.select(_candidates())
     # resnet50 validates best even though resnet18 scored higher
@@ -138,9 +138,11 @@ def test_config_accepts_auto_and_rejects_unknown(tmp_path):
 def test_auto_fit_selects_fits_and_evaluates(tmp_path):
     data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
     test = make_image_dataset(tmp_path / "test", classes=("red", "green", "blue"), per_class=5, seed=99)
+    from vyntri.data import split
+    s = split(str(data), train=0.7, test=0.2, seed=42)
 
     model = _fast_model(tmp_path, backbone="auto")
-    model.fit(str(data), progress=False)
+    model.fit(train=s.train, val=s.val, progress=False)
     assert model.state == "fitted"
     assert model.backbone_name_ in ("mobilenet_v3_small", "resnet18", "resnet50")
 
@@ -167,8 +169,10 @@ def test_auto_fit_tie_breaks_to_cheaper_backbone(tmp_path):
     # Solid colors are trivially separable: the top-2 candidates both
     # validate at ~100%, so the cheaper backbone wins (CPU priority, §11).
     data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
+    from vyntri.data import split
+    s = split(str(data), train=0.7, test=0.2, seed=42)
     model = _fast_model(tmp_path, backbone="auto")
-    model.fit(str(data), progress=False)
+    model.fit(train=s.train, val=s.val, progress=False)
     sel = model.metadata_["selection"]
     assert sel["validated"] == ["resnet50", "resnet18"]
     if sel["validation_accuracies"]["resnet50"] == sel["validation_accuracies"]["resnet18"]:
@@ -177,8 +181,10 @@ def test_auto_fit_tie_breaks_to_cheaper_backbone(tmp_path):
 
 def test_auto_fit_with_scheduled_target(tmp_path):
     data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
+    from vyntri.data import split
+    s = split(str(data), train=0.7, test=0.2, seed=42)
     model = _fast_model(tmp_path, backbone="auto")
-    model.fit(str(data), target_accuracy=0.99, progress=False)
+    model.fit(train=s.train, val=s.val, target_accuracy=0.99, progress=False)
     assert "schedule" in model.metadata_
     assert "selection" in model.metadata_
     assert model.metadata_["selection"]["selected"] == model.backbone_name_
@@ -186,7 +192,8 @@ def test_auto_fit_with_scheduled_target(tmp_path):
 
 
 def test_select_backbone_advanced_api_does_not_fit(tmp_path):
-    data = make_image_dataset(tmp_path / "data", classes=("red", "green"), per_class=6)
+    from conftest import make_split_dataset
+    data = make_split_dataset(tmp_path / "data", classes=("red", "green"), per_class=6)
     model = Vyntri(seed=0, num_workers=0)
     result = model.select_backbone(str(data), top_k=2)
     assert isinstance(result, SelectionResult)
@@ -207,8 +214,10 @@ def test_auto_fit_explicit_split(tmp_path):
 
 def test_auto_fit_survives_save_load(tmp_path):
     data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
+    from vyntri.data import split
+    s = split(str(data), train=0.7, test=0.2, seed=42)
     model = _fast_model(tmp_path, backbone="auto")
-    model.fit(str(data), progress=False)
+    model.fit(train=s.train, val=s.val, progress=False)
     saved = model.save(str(tmp_path / "model.vyntri"))
     loaded = Vyntri.load(saved)
     assert loaded.metadata_["selection"] == model.metadata_["selection"]
