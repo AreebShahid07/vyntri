@@ -192,10 +192,10 @@ Config.describe()  # Returns structured docs for all parameters
 
 | Group | Options | What they control |
 |---|---|---|
-| **Backbone** | backbone | Feature extraction model |
+| **Backbone** | backbone, candidates | Feature extraction model, auto-selection subset |
 | **Projection** | adaptation, shrinkage, shrinkage_alpha, projection_dim | Dim reduction |
 | **Classifier** | regularization | Ridge classification strength |
-| **Validation** | val_fraction | Deprecated — use `split()` instead |
+| **Runtime** | device, dtype, batch_size, num_workers | Execution control |
 | **Cache** | cache_dir, cache_enabled | Feature caching |
 | **Execution** | batch_size, num_workers, device, dtype | Runtime behavior |
 
@@ -203,14 +203,33 @@ Config.describe()  # Returns structured docs for all parameters
 
 ## Custom Backbones
 
+Vyntri supports five vision backbones:
+
+| Backbone | Feature dim | Speed (CPU) | Notes |
+|---|---|---|---|
+| mobilenet_v3_small | 576 | Fastest | Default, great for CPU |
+| resnet18 | 512 | Fast | Good balance |
+| resnet50 | 2048 | Moderate | Highest capacity ResNet |
+| efficientnet_b0 | 1280 | Moderate | Efficient compound scaling |
+| convnext_tiny | 768 | Moderate | Modern ConvNet design |
+
 ```python
 from vyntri import Vyntri
 from vyntri.data import split
 
-# Use a larger backbone by name
 s = split("./dataset", train=0.7, test=0.2, seed=42)
-model = Vyntri(backbone="resnet50")
-model.fit(s)
+
+# Use a specific backbone
+model = Vyntri(backbone="efficientnet_b0")
+model.fit(train=s.train, val=s.val)
+
+# Or let Vyntri auto-select from a subset
+model = Vyntri(
+    backbone="auto",
+    candidates=["resnet18", "efficientnet_b0", "convnext_tiny"],
+)
+model.fit(train=s.train, val=s.val)
+print(f"Selected: {model.backbone_name_}")
 ```
 
 ---
@@ -223,6 +242,7 @@ For the highest accuracy on your specific domain:
 from vyntri.data import split
 
 s = split("./dataset", train=0.7, test=0.2, seed=42)
+model = Vyntri(backbone="resnet50")
 model.fit(train=s.train, val=s.val)
 model.fine_tune(s, epochs=10, lr=1e-3, scope="last_layer")
 ```
@@ -328,21 +348,31 @@ pip install vyntri
 
 ## Migrating from v1.1.x
 
-### v1.4.0: Explicit dataset roles and adaptation
+### v1.5.0: Backbone expansion and API cleanup
 
-`fit()` now requires explicit `train=` and optional `val=` parameters. `SplitResult` is no longer accepted directly — use `s.train` and `s.val` explicitly. `adaptation=` replaces `whitening=` as the canonical config name (old name still works with deprecation warning).
+- **New backbones:** `efficientnet_b0` (1280-d) and `convnext_tiny` (768-d)
+- **`candidates` parameter:** control which backbones `auto` evaluates
+- **`whitening=` removed:** use `adaptation=` only
+- **`val_fraction` removed:** use `vyntri.data.split()` for explicit roles
+- **Result objects now print nicely:** `print(result)` gives readable output
 
 ```python
-# v1.3.x (deprecated)
-s = split("./my-dataset", train=0.7, test=0.2, seed=42)
-model = Vyntri(whitening="fk")
-model.fit(s)
-
-# v1.4.0 (recommended)
-s = split("./my-dataset", train=0.7, test=0.2, seed=42)
-model = Vyntri(adaptation="fk")
+# v1.4.0 (still works for most things)
+model = Vyntri(backbone="auto")
 model.fit(train=s.train, val=s.val)
+
+# v1.5.0 (recommended)
+model = Vyntri(
+    backbone="auto",
+    candidates=["resnet18", "efficientnet_b0", "convnext_tiny"],
+)
+model.fit(train=s.train, val=s.val)
+print(model.evaluate(s.test))  # Human-readable output
 ```
+
+### v1.4.0: Explicit dataset roles and adaptation
+
+`fit()` requires explicit `train=` and optional `val=` parameters. `SplitResult` is no longer accepted directly — use `s.train` and `s.val` explicitly.
 
 ### v1.2.0: Explicit dataset splitting
 

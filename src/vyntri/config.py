@@ -3,19 +3,16 @@
 Every public parameter is validated here (Master spec §17). Defaults carry
 their provenance in docstrings and are documented in the README (§73):
 
-- ``backbone="mobilenet_v3_small"`` -- default: the ordinary-laptop
-  classroom use case (V3 environment: CPU-only). v0.4 also ships
-  ``"resnet18"`` (512-d) and ``"resnet50"`` (2048-d, highest capacity)
-  via the shared registry.
-- ``whitening="fk"`` + ``shrinkage="diagonal"`` -- the configuration that won
+- ``backbone="mobilenet_v3_small"`` -- default; v1.5.0 also ships
+  ``"resnet18"``, ``"resnet50"``, ``"efficientnet_b0"``, and
+  ``"convnext_tiny"`` via the shared registry. ``"auto"`` selects at fit time.
+- ``adaptation="fk"`` + ``shrinkage="diagonal"`` -- the configuration that won
   the V3 research matrix (fk+diag best in 14/20 dataset x backbone cells;
   V3 report §2, §3).
 - ``regularization=1e-4`` -- the V3 baseline lambda. V3 report §13 notes a
   lambda sweep is not yet part of the research archive; this default is a
   documented baseline, not a claimed optimum.
-- ``val_fraction=0.2`` -- deterministic hash-based stratified split; V3 used
-  60/20/20 including a research test fold, the public library uses 80/20 for
-  fit-time train/validation.
+- ``candidates=None`` -- subset of backbones for ``auto`` selection.
 
 v0.3 additions (Master spec §17, §18, §50):
 - :meth:`describe` returns structured parameter documentation.
@@ -24,6 +21,11 @@ v0.3 additions (Master spec §17, §18, §50):
 - :meth:`cache_relevant_keys` lists the subset of parameters that affect
   the feature cache key.
 - Cross-field interaction notes via :meth:`interaction_notes`.
+
+v1.5.0 changes:
+- ``val_fraction`` removed; use ``vyntri.data.split()`` for explicit roles.
+- ``whitening`` kwarg removed; use ``adaptation``.
+- ``candidates`` added for user-controlled auto-selection.
 """
 
 from __future__ import annotations
@@ -49,14 +51,13 @@ _PARAM_META: Dict[str, Dict[str, Any]] = {
     "backbone": {
         "type": "str",
         "default": "mobilenet_v3_small",
-        "valid_values": "registry names (v0.4: 'mobilenet_v3_small', 'resnet18', 'resnet50') or 'auto' (v0.7)",
+        "valid_values": "'mobilenet_v3_small', 'resnet18', 'resnet50', 'efficientnet_b0', 'convnext_tiny', or 'auto'",
         "description": "Backbone name from the registry, or 'auto' to select it at "
-        "fit time: candidates are scored cheaply (LogME), the top-k are "
-        "validated with the configured analytic pipeline on the validation "
-        "split, and the winner is selected validation-only (test never "
-        "touched). All backbones share the same ImageNet preprocessing; "
-        "feature endpoints are 576-d (MobileNetV3-Small), 512-d (ResNet18), "
-        "and 2048-d (ResNet50).",
+        "fit time. When 'auto', candidates are scored cheaply (LogME), the top-k are "
+        "validated, and the winner is selected validation-only. "
+        "Use the 'candidates' parameter to limit which backbones are evaluated. "
+        "Feature dims: 576 (MobileNetV3-Small), 512 (ResNet18), 2048 (ResNet50), "
+        "1280 (EfficientNet-B0), 768 (ConvNeXt-Tiny).",
         "example": "auto",
         "cache_implications": "Changes backbone identity in cache key; 'auto' "
         "extracts every candidate once (cached), so repeat fits are cheap.",
@@ -200,14 +201,14 @@ _PARAM_META: Dict[str, Dict[str, Any]] = {
         "cache_implications": "None — output is identical regardless of workers.",
         "interaction": "0 is safest for CPU; >0 can speed up on multi-core.",
     },
-    "val_fraction": {
-        "type": "float",
-        "default": 0.2,
-        "valid_values": "(0, 1)",
-        "description": "Fraction of a single-folder dataset held out for validation at fit.",
-        "example": 0.3,
-        "cache_implications": "None — split is post-extraction.",
-        "interaction": "Affects only single-folder (non-explicit) layouts.",
+    "candidates": {
+        "type": "Optional[List[str]]",
+        "default": None,
+        "valid_values": "list of backbone names, or None for all",
+        "description": "Subset of backbones to evaluate when backbone='auto'. None = all available.",
+        "example": ["resnet18", "efficientnet_b0"],
+        "cache_implications": "Only affects which backbones are extracted.",
+        "interaction": "Only valid when backbone='auto'. Rejected otherwise.",
     },
     "input_size": {
         "type": "int",
@@ -222,6 +223,7 @@ _PARAM_META: Dict[str, Dict[str, Any]] = {
 
 # Parameters that feed into the feature cache key (§10).
 _CACHE_RELEVANT = ("dtype", "input_size", "backbone", "cache_dir")
+
 
 
 @dataclass
@@ -301,11 +303,9 @@ class Config:
     num_workers: int = 0
     """DataLoader workers for extraction (0 = main process; safest default)."""
 
-    val_fraction: float = 0.0
-    """.. deprecated:: 1.4.0
-    Use ``vyntri.data.split()`` to create explicit train/val/test roles.
-    ``fit()`` no longer performs implicit splitting.
-    """
+    candidates: Optional[List[str]] = None
+    """Subset of backbone names to evaluate when ``backbone='auto'``.
+    ``None`` means all registered backbones. Only valid with ``backbone='auto'``."""
 
     input_size: int = 224
     """Center-crop size fed to the backbone (ImageNet preprocessing)."""
@@ -375,19 +375,21 @@ class Config:
             raise ConfigurationError(
                 f"floor_ratio must be > 0, got {self.floor_ratio}."
             )
-        if self.val_fraction < 0.0 or self.val_fraction >= 1.0:
-            raise ConfigurationError(
-                f"val_fraction must be in [0, 1), got {self.val_fraction}."
-            )
-        if self.val_fraction > 0.0:
-            import warnings as _warnings
-            _warnings.warn(
-                "val_fraction is deprecated as a fit-time splitting mechanism. "
-                "Use vyntri.data.split() to create explicit train/val/test roles. "
-                "val_fraction will be removed in a future release.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
+        if self.candidates is not None:
+            if self.backbone != "auto":
+                raise ConfigurationError(
+                    f"candidates is only valid when backbone='auto', got backbone={self.backbone!r}."
+                )
+            valid = set(available_backbones())
+            for c in self.candidates:
+                if c not in valid:
+                    raise ConfigurationError(
+                        f"Invalid candidate backbone {c!r}. Available: {sorted(valid)}."
+                    )
+            if len(self.candidates) != len(set(self.candidates)):
+                raise ConfigurationError(
+                    "candidates must not contain duplicates."
+                )
         if self.batch_size < 1:
             raise ConfigurationError(f"batch_size must be >= 1, got {self.batch_size}.")
         if self.num_workers < 0:
@@ -408,23 +410,29 @@ class Config:
     def from_dict(cls, data: dict) -> "Config":
         """Build a validated Config from a dict (unknown keys ignored).
 
-        Migrates the deprecated ``whitening`` key to ``adaptation``.
+        If a serialized config contains the removed ``whitening`` key
+        (pre-1.5.0), it is silently migrated to ``adaptation``.
         Raises ``ConfigurationError`` if both ``whitening`` and ``adaptation``
         are present with conflicting values.
         """
         known = {f.name for f in fields(cls)}
         if "whitening" in data and "adaptation" in data:
-            from vyntri.exceptions import ConfigurationError
             raise ConfigurationError(
-                "Cannot specify both 'adaptation' and deprecated 'whitening' "
+                "Cannot specify both 'adaptation' and 'whitening' "
                 "in serialized config. Use only 'adaptation'."
             )
         migrated = {}
         for k, v in data.items():
             if k == "whitening" and "adaptation" not in data:
                 migrated["adaptation"] = v
+            elif k == "val_fraction":
+                # Removed in 1.5.0 — silently ignored for backward compat.
+                continue
             elif k in known:
                 migrated[k] = v
+        # candidates only applies when backbone='auto'; clear it for concrete backbones.
+        if migrated.get("backbone") != "auto":
+            migrated.pop("candidates", None)
         return cls(**migrated)
 
     def to_json(self, indent: int = 2) -> str:
@@ -437,9 +445,17 @@ class Config:
         return cls.from_dict(json.loads(text))
 
     def copy(self, **overrides) -> "Config":
-        """Return a copy with ``overrides`` applied and validated."""
+        """Return a copy with ``overrides`` applied and validated.
+
+        When ``backbone`` is overridden to a non-``"auto"`` value,
+        ``candidates`` is automatically cleared.
+        """
         values = self.to_dict()
         values.update(overrides)
+        # candidates only applies when backbone='auto'; clear it when
+        # backbone is overridden to a concrete name.
+        if "backbone" in overrides and overrides["backbone"] != "auto":
+            values["candidates"] = None
         return Config.from_dict(values)
 
     # ------------------------------------------------------------------

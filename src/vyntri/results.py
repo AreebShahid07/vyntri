@@ -31,6 +31,32 @@ class AnalysisResult:
     warnings: List[str] = field(default_factory=list)
     timings: Dict[str, float] = field(default_factory=dict)
 
+    def __repr__(self) -> str:
+        return (
+            f"AnalysisResult(layout={self.layout!r}, images={self.n_images}, "
+            f"classes={self.n_classes}, split={self.split})"
+        )
+
+    def __str__(self) -> str:
+        lines = [
+            "Dataset Analysis",
+            "=" * 40,
+            f"  Path:      {self.path}",
+            f"  Layout:    {self.layout}",
+            f"  Images:    {self.n_images}",
+            f"  Classes:   {self.n_classes}",
+            f"  Classes:   {', '.join(self.classes)}",
+        ]
+        if self.split:
+            split_str = ', '.join(f"{k}={v}" for k, v in self.split.items())
+            lines.append(f"  Split:     {split_str}")
+        if self.warnings:
+            lines.append("")
+            lines.append("  Warnings:")
+            for w in self.warnings:
+                lines.append(f"    ⚠ {w}")
+        return '\n'.join(lines)
+
     def to_dict(self) -> dict:
         data = {
             "path": self.path,
@@ -64,6 +90,25 @@ class EvaluationResult:
     per_class: Dict[str, Dict[str, float]]
     n_samples: int
     timings: Dict[str, float] = field(default_factory=dict)
+
+    def __repr__(self) -> str:
+        return (
+            f"EvaluationResult(accuracy={self.accuracy:.4f}, "
+            f"macro_f1={self.macro_f1:.4f}, samples={self.n_samples})"
+        )
+
+    def __str__(self) -> str:
+        lines = [
+            "Evaluation",
+            "=" * 40,
+            f"  Accuracy:         {self.accuracy:.1%}",
+            f"  Macro F1:         {self.macro_f1:.1%}",
+            f"  Weighted F1:      {self.weighted_f1:.1%}",
+            f"  Balanced Accuracy:{self.balanced_accuracy:.1%}",
+            f"  Samples:          {self.n_samples}",
+            f"  Classes:          {len(self.class_names)}",
+        ]
+        return '\n'.join(lines)
 
     def to_dict(self) -> dict:
         return {

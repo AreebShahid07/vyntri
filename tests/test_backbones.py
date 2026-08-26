@@ -15,9 +15,9 @@ from vyntri.backbones import (
 from vyntri.exceptions import BackboneError
 
 
-def test_registry_has_three_backbones():
+def test_registry_has_five_backbones():
     names = available_backbones()
-    assert names == ["mobilenet_v3_small", "resnet18", "resnet50"]
+    assert names == ["convnext_tiny", "efficientnet_b0", "mobilenet_v3_small", "resnet18", "resnet50"]
 
 
 def test_resnet18_metadata():
@@ -52,7 +52,7 @@ def test_backbone_identity_is_weight_specific():
 
 
 def test_shared_preprocessing_for_all_backbones():
-    """v0.4 keeps a single ImageNet preprocessing system (§51): both backbones
+    """v1.5.0 keeps a single ImageNet preprocessing system (§51): all backbones
     use the same transform, so transform identity is backbone-independent."""
     assert get_transform(224) is not None
     assert transform_identity(224) == transform_identity(224)
@@ -63,4 +63,26 @@ def test_unknown_backbone_raises():
     with pytest.raises(BackboneError):
         backbone_info("vit_b_16")
     with pytest.raises(BackboneError):
-        backbone_identity("efficientnet_b0")
+        backbone_identity("vit_b_16")
+
+
+def test_efficientnet_b0_metadata():
+    info = backbone_info("efficientnet_b0")
+    assert info.name == "efficientnet_b0"
+    assert info.feature_dim == 1280
+    assert "EfficientNet" in info.pretrained_id
+    assert info.cpu_viable is True
+
+
+def test_convnext_tiny_metadata():
+    info = backbone_info("convnext_tiny")
+    assert info.name == "convnext_tiny"
+    assert info.feature_dim == 768
+    assert "ConvNeXt" in info.pretrained_id
+    assert info.cpu_viable is True
+
+
+def test_all_backbones_have_unique_identities():
+    names = available_backbones()
+    identities = [backbone_identity(n) for n in names]
+    assert len(identities) == len(set(identities))

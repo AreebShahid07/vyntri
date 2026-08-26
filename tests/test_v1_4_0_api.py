@@ -1,12 +1,12 @@
-"""Vyntri 1.4.0 — API correctness and regression tests.
+"""Vyntri 1.4.0+ API correctness and regression tests.
 
 Tests cover:
 - fit(train=..., val=...) contract
 - SplitResult rejection
 - Implicit splitting removal
 - adaptation= canonical field
-- whitening= deprecated alias
-- val_fraction deprecation
+- whitening= removed in 1.5.0
+- val_fraction removed in 1.5.0
 - Validation-dependent behavior (backbone='auto', target_accuracy)
 - Serialization migration (whitening -> adaptation)
 """
@@ -269,54 +269,28 @@ class TestAdaptationField:
 
 
 # ======================================================================
-# whitening= deprecated alias
+# whitening= removed in 1.5.0
 # ======================================================================
-class TestWhiteningDeprecated:
-    def test_whitening_still_works(self):
-        """Vyntri(whitening='fk') still works with DeprecationWarning."""
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
-            m = Vyntri(whitening="fk")
-            assert m.config.adaptation == "fk"
-            dep = [x for x in w if issubclass(x.category, DeprecationWarning)]
-            assert any("whitening" in str(x.message) for x in dep)
+class TestWhiteningRemoved:
+    def test_whitening_kwarg_raises(self):
+        """Vyntri(whitening='fk') must raise in 1.5.0."""
+        with pytest.raises(ConfigurationError):
+            Vyntri(whitening="fk")
 
     def test_both_aliases_fail(self):
         """Vyntri(adaptation='fk', whitening='slce') must raise."""
-        with pytest.raises(ConfigurationError, match="Cannot specify both"):
+        with pytest.raises(ConfigurationError):
             Vyntri(adaptation="fk", whitening="slce")
 
 
 # ======================================================================
-# val_fraction deprecation
+# val_fraction removed in 1.5.0
 # ======================================================================
-class TestValFractionDeprecated:
-    def test_val_fraction_default_zero(self):
-        """Default val_fraction is 0.0 (no implicit splitting)."""
-        c = Config()
-        assert c.val_fraction == 0.0
-
-    def test_val_fraction_nonzero_warns(self):
-        """Non-zero val_fraction emits DeprecationWarning."""
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
-            c = Config(val_fraction=0.2)
-            dep = [x for x in w if issubclass(x.category, DeprecationWarning)]
-            assert any("val_fraction" in str(x.message) for x in dep)
-
-    def test_val_fraction_does_not_split_fit(self, tmp_path):
-        """val_fraction=0.2 on Config does NOT cause implicit splitting."""
-        data = make_image_dataset(
-            tmp_path / "data", classes=("red", "green"), per_class=10
-        )
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", DeprecationWarning)
-            model = Vyntri(val_fraction=0.2, num_workers=0)
-        model.fit(str(data), progress=False)
-        assert model.validation_accuracy_ is None
-        # All samples should be used for training
-        n_total = len(FolderDataset(str(data)))
-        assert sum(model.sample_counts_.values()) == n_total
+class TestValFractionRemoved:
+    def test_val_fraction_no_longer_accepted(self):
+        """Config(val_fraction=0.2) must raise in 1.5.0."""
+        with pytest.raises((ConfigurationError, TypeError)):
+            Config(val_fraction=0.2)
 
 
 # ======================================================================

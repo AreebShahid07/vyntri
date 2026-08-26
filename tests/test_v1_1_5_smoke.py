@@ -15,8 +15,8 @@ from vyntri.exceptions import ConfigurationError, EvaluationError
 from conftest import make_image_dataset, make_split_dataset
 
 
-def test_version_is_1_3_0():
-    assert __version__ == "1.4.0"
+def test_version_is_1_5_0():
+    assert __version__ == "1.5.0"
 
 
 def test_config_defaults():

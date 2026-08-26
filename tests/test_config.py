@@ -22,7 +22,7 @@ def test_defaults():
 
 def test_invalid_values_rejected():
     with pytest.raises(ConfigurationError):
-        Config(backbone="efficientnet_b0")  # not in the registry
+        Config(backbone="vit_b_16")  # not in the registry
     with pytest.raises(ConfigurationError):
         Config(adaptation="lda")
     with pytest.raises(ConfigurationError):
@@ -38,7 +38,9 @@ def test_invalid_values_rejected():
     with pytest.raises(ConfigurationError):
         Config(dtype="float16")
     with pytest.raises(ConfigurationError):
-        Config(val_fraction=1.0)
+        Config(backbone="resnet18", candidates=["resnet18"])  # candidates only with auto
+    with pytest.raises(ConfigurationError):
+        Config(backbone="auto", candidates=["vit_b_16"])  # invalid candidate
 
 
 def test_to_dict_roundtrip():

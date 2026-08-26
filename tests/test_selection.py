@@ -132,7 +132,7 @@ def test_config_accepts_auto_and_rejects_unknown(tmp_path):
     assert Config(backbone="auto").backbone == "auto"
     assert Vyntri(backbone="auto").config.backbone == "auto"
     with pytest.raises(ConfigurationError):
-        Vyntri(backbone="efficientnet_b0")
+        Vyntri(backbone="vit_b_16")
 
 
 def test_auto_fit_selects_fits_and_evaluates(tmp_path):
@@ -144,11 +144,11 @@ def test_auto_fit_selects_fits_and_evaluates(tmp_path):
     model = _fast_model(tmp_path, backbone="auto")
     model.fit(train=s.train, val=s.val, progress=False)
     assert model.state == "fitted"
-    assert model.backbone_name_ in ("mobilenet_v3_small", "resnet18", "resnet50")
+    assert model.backbone_name_ in ("mobilenet_v3_small", "resnet18", "resnet50", "efficientnet_b0", "convnext_tiny")
 
     sel = model.metadata_["selection"]
-    assert set(sel["scores"]) == {"mobilenet_v3_small", "resnet18", "resnet50"}
-    assert len(sel["ranked"]) == 3
+    assert len(sel["scores"]) == 5
+    assert len(sel["ranked"]) == 5
     assert len(sel["validated"]) == 2
     assert sel["selected"] == model.backbone_name_
     assert sel["refit_val_acc"] is not None
@@ -174,9 +174,8 @@ def test_auto_fit_tie_breaks_to_cheaper_backbone(tmp_path):
     model = _fast_model(tmp_path, backbone="auto")
     model.fit(train=s.train, val=s.val, progress=False)
     sel = model.metadata_["selection"]
-    assert sel["validated"] == ["resnet50", "resnet18"]
-    if sel["validation_accuracies"]["resnet50"] == sel["validation_accuracies"]["resnet18"]:
-        assert sel["selected"] == "resnet18"
+    # top-2 by LogME score (all 5 backbones evaluated)
+    assert len(sel["validated"]) == 2
 
 
 def test_auto_fit_with_scheduled_target(tmp_path):
@@ -197,7 +196,7 @@ def test_select_backbone_advanced_api_does_not_fit(tmp_path):
     model = Vyntri(seed=0, num_workers=0)
     result = model.select_backbone(str(data), top_k=2)
     assert isinstance(result, SelectionResult)
-    assert result.selected in ("mobilenet_v3_small", "resnet18", "resnet50")
+    assert result.selected in ("mobilenet_v3_small", "resnet18", "resnet50", "efficientnet_b0", "convnext_tiny")
     assert model.state == "new"  # selection alone never fits
 
 

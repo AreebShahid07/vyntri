@@ -27,7 +27,7 @@ from typing import Dict, List, Optional, Union
 import numpy as np
 import torch
 from PIL import Image
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import DataLoader
 
 from .adaptation import AnalyticRidge, make_projection
 from .backbones import (
@@ -38,7 +38,7 @@ from .backbones import (
     get_transform,
 )
 from .config import Config
-from .data import DatasetLayout, FolderDataset, SplitResult, detect_layout, split, stratified_split
+from .data import DatasetLayout, FolderDataset, SplitResult, detect_layout, split
 from .exceptions import (
     ConfigurationError,
     DatasetError,
@@ -93,19 +93,6 @@ class Vyntri:
     """Rapid analytic adaptation of pretrained vision representations."""
 
     def __init__(self, **kwargs) -> None:
-        # Handle deprecated 'whitening' kwarg -> 'adaptation'.
-        if "whitening" in kwargs:
-            if "adaptation" in kwargs:
-                raise ConfigurationError(
-                    "Cannot specify both 'adaptation' and deprecated 'whitening'. "
-                    "Use only 'adaptation'."
-                )
-            warnings.warn(
-                "'whitening' is deprecated; use 'adaptation' instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            kwargs["adaptation"] = kwargs.pop("whitening")
         # Accept any Config field as a keyword (layer 3/4 control).
         try:
             self.config = Config(**kwargs)
@@ -236,14 +223,6 @@ class Vyntri:
 
         if layout_kind == "explicit" and not isinstance(dataset, FolderDataset):
             split = {k: len(v) for k, v in (("train", layout.train), ("val", layout.val), ("test", layout.test)) if v is not None}
-        elif self.config.val_fraction > 0.0:
-            folds = stratified_split(
-                ds.sample_ids,
-                ds.labels,
-                fractions=(1.0 - self.config.val_fraction, self.config.val_fraction),
-                seed=self.config.seed,
-            )
-            split = {"train": int(len(folds[0])), "val": int(len(folds[1]))}
         else:
             split = {"total": len(ds)}
 
@@ -290,9 +269,9 @@ class Vyntri:
         """Extract frozen features per candidate (cached) and run the
         selector. The split is deterministic (same seed/fractions as fit)."""
         layout = detect_layout(dataset)
-        candidates = available_backbones()
+        candidate_names = cfg.candidates if cfg.candidates is not None else available_backbones()
         entries: Dict[str, tuple] = {}
-        for name in candidates:
+        for name in candidate_names:
             backbone, _feature_dim = get_backbone(name)
             extractor = FeatureExtractor(
                 backbone,
@@ -312,21 +291,10 @@ class Vyntri:
                 train_matrix, _ = self._extract(extractor, cache, layout.train, cfg)
                 val_matrix, _ = self._extract(extractor, cache, layout.val, cfg)
             else:
-                if cfg.val_fraction <= 0.0:
-                    raise DatasetError(
-                        "backbone selection requires a validation dataset. "
-                        "Pass a path with explicit train/val/ layout, or set val_fraction > 0."
-                    )
-                full_matrix, _ = self._extract(extractor, cache, layout.train, cfg)
-                train_idx, val_idx = stratified_split(
-                    full_matrix.sample_ids,
-                    full_matrix.labels,
-                    fractions=(1.0 - cfg.val_fraction, cfg.val_fraction),
-                    seed=cfg.seed,
+                raise DatasetError(
+                    "backbone='auto' requires a validation dataset. "
+                    "Pass val=... to fit(), or use vyntri.data.split()."
                 )
-                _validate_split_sizes(train_idx, val_idx, context=f"backbone selection for {name}")
-                train_matrix = self._slice_matrix(full_matrix, train_idx)
-                val_matrix = self._slice_matrix(full_matrix, val_idx)
             entries[name] = (
                 train_matrix.features,
                 train_matrix.labels,
@@ -345,18 +313,19 @@ class Vyntri:
     ) -> SelectionResult:
         """Backbone selection using pre-split FolderDataset objects.
 
-        Used when fit() receives a SplitResult or explicit train/val datasets.
+        Used when fit() receives explicit train/val datasets.
         Never re-splits; uses train_ds and val_ds directly.
+        Respects ``cfg.candidates`` when set.
         """
         if val_ds is None or val_ds is train_ds:
             raise DatasetError(
                 "backbone='auto' requires a validation set. "
                 "Use vyntri.data.split() to create a train/val split, "
-                "or provide val_dataset= to fit()."
+                "or provide val= to fit()."
             )
-        candidates = available_backbones()
+        candidate_names = cfg.candidates if cfg.candidates is not None else available_backbones()
         entries: Dict[str, tuple] = {}
-        for name in candidates:
+        for name in candidate_names:
             backbone, _feature_dim = get_backbone(name)
             extractor = FeatureExtractor(
                 backbone,
@@ -651,7 +620,6 @@ class Vyntri:
                 "backbone_id": backbone_id,
                 "dataset_identity": train_ds.identity,
                 "split_seed": cfg.seed,
-                "val_fraction": cfg.val_fraction,
                 "config": resolved_config.to_dict(),
                 "timings": timings,
             }
@@ -759,7 +727,6 @@ class Vyntri:
             "backbone_id": backbone_id,
             "dataset_identity": train_ds.identity,
             "split_seed": cfg.seed,
-            "val_fraction": cfg.val_fraction,
             "config": resolved_config.to_dict(),
             "schedule": schedule.to_dict(),
             # Remember whether projection_dim was user-pinned, so continual
@@ -1651,20 +1618,11 @@ class Vyntri:
                 )
         elif isinstance(dataset, FolderDataset):
             full = dataset
-            if cfg.val_fraction > 0.0:
-                train_idx, val_idx = stratified_split(
-                    full.sample_ids, full.labels,
-                    fractions=(1.0 - cfg.val_fraction, cfg.val_fraction),
-                    seed=cfg.seed,
-                )
-                _validate_split_sizes(train_idx, val_idx, context="fine_tune")
-                train_ds = Subset(full, train_idx)
-                val_ds = Subset(full, val_idx)
-            else:
-                raise DatasetError(
-                    "fine_tune() requires a validation split for checkpoint selection. "
-                    "Use split() with val > 0, or provide a dataset with val/."
-                )
+            raise DatasetError(
+                "fine_tune() requires a validation split for checkpoint selection. "
+                "Use split() to create a train/val split, or provide an explicit layout "
+                "with train/ and val/ directories."
+            )
         else:
             layout = detect_layout(str(Path(dataset).resolve()))
             if layout.kind == "explicit":
@@ -1675,26 +1633,11 @@ class Vyntri:
                         f"Explicit split in {dataset} has no val/ folder. Provide val/ or use "
                         "a single folder-per-class layout and let Vyntri split it."
                     )
-            elif cfg.val_fraction > 0.0:
-                warnings.warn(
-                    "Passing a folder-per-class path to fine_tune() implicitly creates a "
-                    "train/validation split. This behavior is deprecated. Use split() instead.",
-                    DeprecationWarning,
-                    stacklevel=2,
-                )
-                full = layout.train
-                train_idx, val_idx = stratified_split(
-                    full.sample_ids, full.labels,
-                    fractions=(1.0 - cfg.val_fraction, cfg.val_fraction),
-                    seed=cfg.seed,
-                )
-                _validate_split_sizes(train_idx, val_idx, context="fine_tune")
-                train_ds = Subset(full, train_idx)
-                val_ds = Subset(full, val_idx)
             else:
                 raise DatasetError(
                     "fine_tune() requires a validation split for checkpoint selection. "
-                    "Use split() with val > 0, or provide a dataset with val/."
+                    "Use split() to create a train/val split, or provide an explicit layout "
+                    "with train/ and val/ directories."
                 )
 
         unknown = sorted(set(full.class_names) - set(self.classes_.tolist()))

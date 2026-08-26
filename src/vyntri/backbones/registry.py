@@ -1,8 +1,12 @@
 """Pretrained backbone registry (Master spec §11).
 
-v0.4 ships three backbones -- MobileNetV3-Small (default, chosen for the
-ordinary-laptop classroom use case: CPU-friendly, fast, 576-d features),
-ResNet18 (512-d), and ResNet50 (2048-d, highest capacity, slowest on CPU).
+v1.5.0 ships five backbones:
+- MobileNetV3-Small (default): CPU-friendly, fast, 576-d features
+- ResNet18: 512-d, moderate capacity
+- ResNet50: 2048-d, highest capacity among ResNets
+- EfficientNet-B0: 1280-d, efficient compound scaling
+- ConvNeXt-Tiny: 768-d, modern ConvNet design
+
 All share one ImageNet preprocessing system (resize-256 -> center-crop ->
 normalize) and expose a frozen feature endpoint.
 
@@ -64,6 +68,26 @@ def _resnet50() -> torch.nn.Module:
     return model
 
 
+def _efficientnet_b0() -> torch.nn.Module:
+    weights = models.EfficientNet_B0_Weights.IMAGENET1K_V1
+    model = models.efficientnet_b0(weights=weights)
+    # EfficientNet classifier: Sequential(Dropout, Linear(1280, 1000))
+    # Replace with Identity to get 1280-d feature vector.
+    model.classifier = torch.nn.Identity()
+    model.eval()
+    return model
+
+
+def _convnext_tiny() -> torch.nn.Module:
+    weights = models.ConvNeXt_Tiny_Weights.IMAGENET1K_V1
+    model = models.convnext_tiny(weights=weights)
+    # ConvNeXt classifier: Sequential(Flatten, Linear(768, 1000))
+    # Replace with Identity to get 768-d feature map (flatten handled by FeatureExtractor).
+    model.classifier = torch.nn.Identity()
+    model.eval()
+    return model
+
+
 _BACKBONES: Dict[str, BackboneInfo] = {}
 
 
@@ -101,6 +125,28 @@ _register(
         parameter_count=25_557_032,
         cpu_viable=True,
         factory=_resnet50,
+    )
+)
+
+_register(
+    BackboneInfo(
+        name="efficientnet_b0",
+        feature_dim=1280,
+        pretrained_id="EfficientNet_B0_Weights.IMAGENET1K_V1",
+        parameter_count=5_288_548,
+        cpu_viable=True,
+        factory=_efficientnet_b0,
+    )
+)
+
+_register(
+    BackboneInfo(
+        name="convnext_tiny",
+        feature_dim=768,
+        pretrained_id="ConvNeXt_Tiny_Weights.IMAGENET1K_V1",
+        parameter_count=28_589_127,
+        cpu_viable=True,
+        factory=_convnext_tiny,
     )
 )
 
