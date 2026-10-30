@@ -1,8 +1,8 @@
 """Vyntri exception taxonomy.
 
 Every public error inherits from :class:`VyntriError`. Each message should
-explain *what* failed, *why* it likely failed, and *what the user can change*
-(Master spec §41). Never hide a numerical failure by silently returning an
+explain *what* failed, *why* it likely failed, and *what the user can change*.
+Never hide a numerical failure by silently returning an
 arbitrary model.
 """
 

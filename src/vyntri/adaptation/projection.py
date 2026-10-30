@@ -1,8 +1,7 @@
-"""Analytic projections: FK discriminative whitening and SLCE (v0.8).
+"""Analytic projections: FK discriminative whitening and SLCE.
 
-FK (Fukunaga–Koontz) / discriminative-whitening projection. This is a
-research-derived component (not a Vyntri invention). The recipe
-(Master spec §6):
+FK (Fukunaga–Koontz) / discriminative-whitening projection. This is an
+established technique (not a Vyntri invention). The recipe:
 
 1. Center features (training mean).
 2. Estimate the within-class scatter ``S_W`` (memory-lean:
@@ -20,10 +19,9 @@ research-derived component (not a Vyntri invention). The recipe
 Numerical notes
 ---------------
 - Scatter matrices are accumulated in float64; the eigendecompositions run in
-  float64 (public-library hardening; the V3 research verified the float32
-  path, float64 is strictly safer). ``W`` and ``mean_`` are stored in the
-  training input dtype so the pipeline stays float32 where the research
-  validated it (float32 is a *storage* choice).
+  float64 for numerical safety. ``W`` and ``mean_`` are stored in the
+  training input dtype so the pipeline stays float32 end to end (float32 is
+  a *storage* choice).
 - The eigenvalue floor is always at least ``eps * lambda_max`` so no
   eigenvalue can produce an infinite inverse square root.
 - Diagnostics: ``spectrum_`` (discriminative eigenvalues, descending),
@@ -82,7 +80,7 @@ class FKProjection:
         self.classes_: Optional[np.ndarray] = None
         self.effective_rank_: Optional[int] = None
         self.effective_floor_: Optional[float] = None
-        """Actual eigenvalue floor applied during fit (v0.3 diagnostic)."""
+        """Actual eigenvalue floor applied during fit (diagnostic)."""
 
     # ------------------------------------------------------------------
     def fit(self, features: np.ndarray, labels: np.ndarray) -> "FKProjection":
@@ -105,7 +103,7 @@ class FKProjection:
             mask = labels == c
             class_sums[str(c)] = X64[mask].sum(axis=0)
             class_counts[str(c)] = int(mask.sum())
-        # Ledoit-Wolf (v0.8) needs per-sample fourth-order moments that the
+        # Ledoit-Wolf needs per-sample fourth-order moments that the
         # sufficient statistics do not carry, so the shrunk within-class
         # covariance is estimated from the raw class-centered data here.
         precomputed = None
@@ -125,13 +123,13 @@ class FKProjection:
         dtype: np.dtype = np.float32,
         precomputed_covariance: Optional[np.ndarray] = None,
     ) -> "FKProjection":
-        """Fit from sufficient statistics (continual-update path, v0.2).
+        """Fit from sufficient statistics (continual-update path).
 
         ``xtx`` is the uncentered Gram ``X^T X`` (float64), ``class_sums`` are
         per-class feature sums, ``class_counts`` per-class sample counts. This
         is the *same math* as :meth:`fit` -- the raw-feature path only builds
         these statistics and delegates -- so a sequential update reproduces a
-        joint refit over all data exactly (V3 Stage 7, measured to 1e-9).
+        joint refit over all data up to floating-point error.
         """
         dtype = np.dtype(dtype)
         unique = np.asarray(sorted(class_sums.keys()))
@@ -279,14 +277,13 @@ class FKProjection:
 
 
 class SLCEProjection:
-    """Supervised Linear Centroid-Encoder (SLCE) projection (v0.8, §32).
+    """Supervised Linear Centroid-Encoder (SLCE) projection.
 
     Established research: Ghosh & Kirby, "Yet Another Algorithm for
     Supervised Principal Component Analysis: Supervised Linear
     Centroid-Encoder", Pattern Recognition 2024 (arXiv:2306.04622). Vyntri's
     contribution is implementation and evaluation, not the method. This is a
-    faithful NumPy port of the Vyntri research implementation
-    (``vyntri-research/vyntri/projection/slce.py``).
+    NumPy implementation of the paper's closed-form solution.
 
     The method maps each sample toward the *centroid of its class* with an
     orthonormal linear projection. With data ``X`` (n x d) and the centroid
@@ -306,7 +303,7 @@ class SLCEProjection:
     to decide "positive" under float32 rounding; it is not an inverse
     square-root floor (SLCE never inverts a covariance).
 
-    Resource limits (§55): fit materializes the centroid matrix (n x d) and
+    Resource limits: fit materializes the centroid matrix (n x d) and
     a symmetric d x d eigenproblem -- O(n d) memory plus O(d^2); see
     :meth:`estimate_memory`. Shrinkage does not apply (SLCE is not a
     within-class covariance method), and the projection is not supported by
@@ -395,7 +392,7 @@ class SLCEProjection:
             raise ProjectionError(
                 "SLCE found no positive discriminative eigenvalues. "
                 f"n_positive_={self.n_positive_}, n_classes={len(unique)}. "
-                "Consider using whitening='fk' or adding more diverse data."
+                "Consider using adaptation='fk' or adding more diverse data."
             )
         self.W = eigvecs[:, :k].astype(dtype)
         self.effective_rank_ = int(k)

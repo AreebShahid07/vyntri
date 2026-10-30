@@ -1,4 +1,4 @@
-"""Backbone registry (v0.1: MobileNetV3-Small)."""
+"""Pretrained backbone registry."""
 
 from .registry import (
     BackboneInfo,

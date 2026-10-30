@@ -1,9 +1,9 @@
-"""Classroom notebook validation (v0.9, Master spec §60).
+"""Tutorial notebook validation.
 
 Checks that every notebook in ``notebooks/`` is a valid nbformat-4 notebook
 whose code cells parse (no syntax errors) and that each covers its teaching
 points. Notebooks are not executed here (they download backbone weights and
-take minutes); execution is verified during development with nbconvert.
+take minutes); execute them manually with nbconvert (see notebooks/README.md).
 Skips gracefully when nbformat is not installed (it is not a package
 dependency).
 """
@@ -23,7 +23,7 @@ NOTEBOOKS = Path(__file__).parent.parent / "notebooks"
 EXPECTED = {
     "01_first_model.ipynb": ["model.fit", "model.evaluate", "model.predict", "save", "load"],
     "02_backbone_comparison.ipynb": ["backbone=", "resnet18", "resnet50", "auto", "timings"],
-    "03_whitening_comparison.ipynb": ["whitening=", "shrinkage=", "slce", "ledoit_wolf", "seed="],
+    "03_whitening_comparison.ipynb": ["adaptation=", "shrinkage=", "slce", "ledoit_wolf", "seed="],
     "04_continual_update.ipynb": ["model.update", "classes_after", "new_classes", "joint"],
 }
 

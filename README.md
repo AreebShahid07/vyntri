@@ -1,6 +1,6 @@
 # Vyntri
 
-**Classify images without training.** Extract features from a pretrained backbone, project them analytically, and classify -- all in 4 lines of Python.
+**Image classification without a training loop.** Extract features from a frozen pretrained backbone, adapt them analytically, and fit a closed-form classifier -- in a few lines of Python.
 
 ```python
 from vyntri import Vyntri
@@ -9,10 +9,10 @@ from vyntri.data import split
 s = split("./my-dataset", train=0.7, test=0.2, seed=42)
 model = Vyntri()
 model.fit(train=s.train, val=s.val)
-model.predict("./image.jpg")  # Prediction(label=cat, confidence=0.94)
+model.predict("./image.jpg")  # PredictionResult(path='./image.jpg', label='cats', confidence=...)
 ```
 
-No GPU required. No training loops. Useful defaults require little or no tuning.
+Runs on CPU. No gradient training by default. Useful defaults require little or no tuning.
 
 ---
 
@@ -23,7 +23,7 @@ No GPU required. No training loops. Useful defaults require little or no tuning.
 - [How It Works](#how-it-works)
 - [After Fitting](#after-fitting)
 - [Configuration](#configuration)
-- [Custom Backbones](#custom-backbones)
+- [Backbones](#backbones)
 - [Fine-Tuning](#fine-tuning)
 - [API Reference](#api-reference)
 - [Examples](#examples)
@@ -33,15 +33,14 @@ No GPU required. No training loops. Useful defaults require little or no tuning.
 
 ## Why Vyntri?
 
-| | Training-based | Vyntri |
+| | Gradient fine-tuning | Vyntri |
 |---|---|---|
-| **Time to first prediction** | Minutes to hours | ~4 seconds |
-| **Data needed** | Hundreds+ per class | Works with 10-50 per class |
-| **GPU required** | Essentially yes | No |
-| **Hyperparameters to tune** | Dozens | Few (sensible defaults) |
-| **Overfitting risk** | High on small data | Low (analytic, no gradient loops) |
+| **Fitting** | Iterative optimization over many epochs | One feature-extraction pass plus closed-form solves |
+| **Hardware** | GPU strongly recommended | CPU is sufficient for the analytic path |
+| **Hyperparameters** | Learning rate, schedule, epochs, augmentation, ... | Few, with sensible defaults |
+| **Adding data later** | Retrain | `update()` from sufficient statistics, no old raw features needed |
 
-Vyntri replaces the training loop with analytic (closed-form) projection and classification. The result is **fast to fit**, **resistant to overfitting** (no gradient loops to memorize noise), and **works on small datasets** where traditional training fails.
+Vyntri replaces the training loop with analytic (closed-form) adaptation and classification on top of frozen pretrained features. Fitting cost is dominated by feature extraction, which is cached and reused. How well this works depends on how well the pretrained features suit your images; always check accuracy on a held-out test split.
 
 ---
 
@@ -62,7 +61,7 @@ my-dataset/
     bird_001.jpg
 ```
 
-**Recommended:** At least 10 images per class for good results.
+Each class needs enough images to appear in every split; more images per class generally give more reliable results.
 
 ### 2. Split, fit, and predict
 
@@ -77,17 +76,19 @@ model = Vyntri()
 model.fit(train=s.train, val=s.val)
 
 result = model.predict("./test-photo.jpg")
-print(result.label)       # cats
-print(result.confidence)  # 0.94
+print(result.label)       # e.g. cats
+print(result.confidence)  # value in [0, 1]
 ```
+
+You can also pass a folder that already contains `train/`, `val/` and `test/` subfolders: `model.fit("./root")` trains on `train/` and validates on `val/`, and `model.evaluate("./root")` uses `test/`.
 
 ### 3. Evaluate on the held-out test set
 
 ```python
 result = model.evaluate(s.test)
-print(result.accuracy)    # 0.91
-print(result.macro_f1)    # Per-class F1 (macro-averaged)
-print(result.per_class)   # Per-class precision/recall/F1
+print(result.accuracy)    # overall accuracy in [0, 1]
+print(result.macro_f1)    # macro-averaged F1
+print(result.per_class)   # per-class precision/recall/F1
 ```
 
 ### 4. Save and reload
@@ -107,23 +108,23 @@ Image
   |
 Pretrained backbone (frozen)    <- extracts features, no training
   |
-Analytic projection              <- closed-form dim reduction
+Analytic adaptation              <- closed-form discriminative projection (FK by default)
   |
-Shrinkage estimation             <- stabilizes covariance
+Shrinkage estimation             <- stabilizes the covariance estimate
   |
 Analytic Ridge classifier        <- closed-form weights
   |
 Prediction
 ```
 
-Every step is **analytic** -- mathematically derived, not learned through gradient descent:
+Every step of the default pipeline is **analytic** -- solved in closed form rather than learned through gradient descent:
 
-- **Low overfitting risk** -- analytic fitting avoids iterative gradient-based optimization
-- **No GPU needed** -- CPU matrix ops are fast enough
+- **No training loop** -- no learning-rate schedules or epoch counts to tune
+- **CPU-friendly** -- the solves are small dense matrix operations
 - **Sensible defaults** -- few or no parameters to tune for common workflows
 - **Designed for determinism** -- analytic fitting on fixed data and config produces consistent results
 
-The pretrained backbone provides general visual features. Vyntri never modifies it -- it only learns the projection and classifier on top.
+The pretrained backbone provides general visual features. The analytic path never modifies it -- it only fits the adaptation and classifier on top. Optional gradient fine-tuning is available separately (see [Fine-Tuning](#fine-tuning)).
 
 ---
 
@@ -132,18 +133,18 @@ The pretrained backbone provides general visual features. Vyntri never modifies 
 ### Model info
 
 ```python
-model.classes_           # ["cats", "dogs", "birds"]
-model.class_to_idx_      # {"cats": 0, "dogs": 1, "birds": 2}
+model.classes_           # ["birds", "cats", "dogs"]
+model.class_to_idx_      # {"birds": 0, "cats": 1, "dogs": 2}
 model.feature_dim_       # 576 (backbone feature dimension)
-model.state              # "fitted", "fine_tuned", etc.
+model.state              # "fitted", "updated", "fine_tuned", ...
 ```
 
 ### Predictions
 
 ```python
 result = model.predict("./image.jpg")
-result.label            # cats
-result.confidence       # 0.94
+result.label            # predicted class name
+result.confidence       # value in [0, 1]
 ```
 
 ### Batch predictions
@@ -151,17 +152,19 @@ result.confidence       # 0.94
 ```python
 results = model.predict_batch(["./img1.jpg", "./img2.jpg", "./img3.jpg"])
 for path, label, conf in zip(results.paths, results.labels, results.confidences):
-    print(f"{label}: {conf:.1%}")
+    print(f"{path}: {label} ({conf:.1%})")
 ```
+
+`predict_batch()` also accepts a folder of images and an optional `out_path` (`.csv` or `.json`).
 
 ### Inspect internals
 
 ```python
 model.config             # Current configuration
 model.fitted_config      # Config that produced this fit
-model.projection_        # Learned projection matrix
-model.classifier_        # Learned classifier weights
-model.validation_accuracy_
+model.projection_        # Fitted adaptation object (e.g. FKProjection)
+model.classifier_        # Fitted AnalyticRidge classifier
+model.validation_accuracy_   # None when fit without validation data
 ```
 
 ---
@@ -169,7 +172,7 @@ model.validation_accuracy_
 ## Configuration
 
 ```python
-from vyntri import Vyntri
+from vyntri import Vyntri, Config
 from vyntri.data import split
 
 # All parameters can be passed directly as kwargs
@@ -192,26 +195,27 @@ Config.describe()  # Returns structured docs for all parameters
 
 | Group | Options | What they control |
 |---|---|---|
-| **Backbone** | backbone, candidates | Feature extraction model, auto-selection subset |
-| **Projection** | adaptation, shrinkage, shrinkage_alpha, projection_dim | Dim reduction |
-| **Classifier** | regularization | Ridge classification strength |
-| **Runtime** | device, dtype, batch_size, num_workers | Execution control |
+| **Backbone** | backbone, candidates, input_size | Feature extraction model, auto-selection subset, crop size |
+| **Adaptation** | adaptation, shrinkage, shrinkage_alpha, projection_dim, eigenvalue_floor, floor_ratio | Discriminative projection and covariance shrinkage |
+| **Classifier** | regularization | Ridge regularization strength |
+| **Runtime** | device, dtype, batch_size, num_workers, seed | Execution and determinism |
 | **Cache** | cache_dir, cache_enabled | Feature caching |
-| **Execution** | batch_size, num_workers, device, dtype | Runtime behavior |
+
+See [docs/api.md](docs/api.md) for every field and its default.
 
 ---
 
-## Custom Backbones
+## Backbones
 
-Vyntri supports five vision backbones:
+Vyntri supports five torchvision backbones (ImageNet weights are downloaded on first use):
 
-| Backbone | Feature dim | Speed (CPU) | Notes |
-|---|---|---|---|
-| mobilenet_v3_small | 576 | Fastest | Default, great for CPU |
-| resnet18 | 512 | Fast | Good balance |
-| resnet50 | 2048 | Moderate | Highest capacity ResNet |
-| efficientnet_b0 | 1280 | Moderate | Efficient compound scaling |
-| convnext_tiny | 768 | Moderate | Modern ConvNet design |
+| Backbone | Feature dim | Notes |
+|---|---|---|
+| mobilenet_v3_small | 576 | Default, smallest and fastest |
+| resnet18 | 512 | |
+| resnet50 | 2048 | |
+| efficientnet_b0 | 1280 | |
+| convnext_tiny | 768 | |
 
 ```python
 from vyntri import Vyntri
@@ -223,7 +227,7 @@ s = split("./dataset", train=0.7, test=0.2, seed=42)
 model = Vyntri(backbone="efficientnet_b0")
 model.fit(train=s.train, val=s.val)
 
-# Or let Vyntri auto-select from a subset
+# Or let Vyntri auto-select from a subset (requires validation data)
 model = Vyntri(
     backbone="auto",
     candidates=["resnet18", "efficientnet_b0", "convnext_tiny"],
@@ -232,28 +236,34 @@ model.fit(train=s.train, val=s.val)
 print(f"Selected: {model.backbone_name_}")
 ```
 
+Auto-selection scores candidates with LogME on frozen features, validates the top candidates on the validation split, and never looks at the test split.
+
 ---
 
 ## Fine-Tuning
 
-For the highest accuracy on your specific domain:
+Optional gradient fine-tuning, for when the analytic fit is not accurate enough on your domain:
 
 ```python
+from vyntri import Vyntri
 from vyntri.data import split
 
 s = split("./dataset", train=0.7, test=0.2, seed=42)
 model = Vyntri(backbone="resnet50")
 model.fit(train=s.train, val=s.val)
 model.fine_tune(s, epochs=10, lr=1e-3, scope="last_layer")
+print(model.evaluate(s.test).accuracy)
 ```
 
-| Scope | What unfreezes | When to use |
-|---|---|---|
-| last_layer | Final classification head | Default -- safe, fast |
-| last_block | Final feature extraction block | 50+ images/class |
-| full | Entire backbone | 1000+ images/class |
+`fine_tune()` needs validation data for checkpoint selection: pass a `SplitResult` that has a validation subset, or a folder with `train/` and `val/`.
 
-**Note:** Fine-tuning requires a GPU for reasonable speed.
+| Scope | What unfreezes | Notes |
+|---|---|---|
+| last_layer | New linear head only | Default -- cheapest |
+| last_block | Head + the backbone's last feature block | More capacity, more compute |
+| full | Head + the entire backbone | Most expensive; easiest to overfit on small datasets |
+
+**Note:** `last_layer` is practical on CPU for small datasets; deeper scopes are much faster on a GPU.
 
 ---
 
@@ -261,32 +271,36 @@ model.fine_tune(s, epochs=10, lr=1e-3, scope="last_layer")
 
 | Method | Description |
 |---|---|
-| `vyntri.data.split(path, train, test, seed)` | Create explicit train/val/test split |
-| Vyntri(**kwargs) | Create model instance |
-| model.fit(train=..., val=...) | Fit on dataset (accepts FolderDataset, Path, or str) |
-| model.predict(image) | Classify single image |
-| model.predict_batch(images) | Batch classify |
-| model.evaluate(path or FolderDataset) | Evaluate on test set |
-| model.save(path) / Vyntri.load(path) | Serialize/deserialize |
-| model.fine_tune(dataset, scope, epochs, lr) | Optional fine-tuning (accepts SplitResult/FolderDataset/path) |
-| model.update(dataset) | Add new data/classes (accepts FolderDataset/Path/path) |
-| model.analyze(dataset) | Inspect dataset (accepts FolderDataset/Path/path) |
-| model.select_backbone(dataset) | Auto-select backbone |
-| model.clear_cache() | Remove feature cache |
+| `vyntri.data.split(path, train, val, test, seed)` | Create explicit train/val/test subsets of a folder-per-class dataset |
+| `Vyntri(**kwargs)` | Create model instance |
+| `model.fit(train, val=None, ...)` | Fit on a dataset (FolderDataset, Path, or str) |
+| `model.predict(image)` | Classify a single image |
+| `model.predict_batch(images)` | Classify a folder or list of images |
+| `model.evaluate(dataset)` | Evaluate on a test set (path or FolderDataset) |
+| `model.save(path)` / `Vyntri.load(path)` | Serialize/deserialize |
+| `model.fine_tune(dataset, scope, epochs, lr)` | Optional fine-tuning (SplitResult with val, or a path with `train/` and `val/`) |
+| `model.update(dataset)` | Add new data/classes (FolderDataset, Path, or str) |
+| `model.analyze(dataset)` | Inspect a dataset without fitting |
+| `model.select_backbone(dataset)` | Rank backbones on a folder with `train/` and `val/` |
+| `model.clear_cache()` | Remove cached features |
 
 | Property | Description |
 |---|---|
-| model.classes_ | Class names list |
-| model.class_to_idx_ | Class to index mapping |
-| model.state | Current model state |
-| model.config | Current configuration |
-| model.fitted_config | Config used for last fit |
-| model.feature_dim_ | Backbone feature dimension |
-| model.validation_accuracy_ | Validation accuracy from fit |
+| `model.classes_` | Class names list |
+| `model.class_to_idx_` | Class to index mapping |
+| `model.state` | Current model state |
+| `model.config` | Current configuration |
+| `model.fitted_config` | Config used for the last fit |
+| `model.feature_dim_` | Backbone feature dimension |
+| `model.validation_accuracy_` | Validation accuracy from fit (`None` without validation data) |
+
+Full reference: [docs/api.md](docs/api.md).
 
 ---
 
 ## Examples
+
+Runnable scripts live in [`examples/`](examples/) and Jupyter walkthroughs in [`notebooks/`](notebooks/).
 
 ### Image classification
 
@@ -297,7 +311,7 @@ from vyntri.data import split
 s = split("./flowers", train=0.7, test=0.2, seed=42)
 model = Vyntri()
 model.fit(train=s.train, val=s.val)
-print(model.classes_)  # ["daisy", "rose", "sunflower", "tulip"]
+print(model.classes_)  # e.g. ["daisy", "rose", "sunflower", "tulip"]
 
 result = model.predict("./test-rose.jpg")
 print(result.label, result.confidence)
@@ -316,7 +330,7 @@ model.fit(train=s.train, val=s.val)
 
 # update() accepts FolderDataset, Path, or string
 new_data = FolderDataset("./dataset-v2")
-model.update(new_data)  # Adds new data without forgetting
+model.update(new_data)  # Adds new images and classes without retaining old raw features
 ```
 
 ### Comparing backbones
@@ -342,11 +356,11 @@ pip install vyntri
 
 **Requirements:** Python 3.9+, PyTorch, torchvision
 
-**Optional for fine-tuning:** CUDA-capable GPU
+**Optional for deeper fine-tuning scopes:** CUDA-capable GPU
 
 ---
 
-## Migrating from v1.1.x
+## Migration notes
 
 ### v1.5.0: Backbone expansion and API cleanup
 
@@ -357,11 +371,11 @@ pip install vyntri
 - **Result objects now print nicely:** `print(result)` gives readable output
 
 ```python
-# v1.4.0 (still works for most things)
+# v1.4.0: auto-selection over all registered backbones (still works)
 model = Vyntri(backbone="auto")
 model.fit(train=s.train, val=s.val)
 
-# v1.5.0 (recommended)
+# v1.5.0: optionally restrict the candidates
 model = Vyntri(
     backbone="auto",
     candidates=["resnet18", "efficientnet_b0", "convnext_tiny"],
@@ -372,20 +386,22 @@ print(model.evaluate(s.test))  # Human-readable output
 
 ### v1.4.0: Explicit dataset roles and adaptation
 
-`fit()` requires explicit `train=` and optional `val=` parameters. `SplitResult` is no longer accepted directly — use `s.train` and `s.val` explicitly.
-
-### v1.2.0: Explicit dataset splitting
-
-`vyntri.data.split()` replaces implicit automatic splitting.
+`fit()` takes a training dataset and an optional `val=` dataset. `SplitResult` is no longer accepted directly — pass `s.train` and `val=s.val`.
 
 ### v1.3.0: API consistency and stability
 
-- `update()`, `fine_tune()`, and `analyze()` accept `FolderDataset`, `Path`, or strings.
+- `update()`, `fine_tune()`, and `analyze()` accept `FolderDataset`, `Path`, or strings (`fine_tune()` additionally needs validation data).
 - `save()`/`load()` preserves training history and class registry.
 - `loaded.state` reflects the pre-save state (`"fitted"`, `"updated"`, or `"fine_tuned"`).
 - Scheduled fit with no validation set no longer crashes.
 - Corrupt images raise `DatasetError` instead of raw PIL tracebacks.
 
+### v1.2.0: Explicit dataset splitting
+
+`vyntri.data.split()` replaces implicit automatic splitting.
+
 ---
 
-*Vyntri -- classify images without training.*
+## License
+
+MIT -- see [LICENSE](LICENSE).

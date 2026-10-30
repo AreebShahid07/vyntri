@@ -1,20 +1,18 @@
 """Resolved configuration for a :class:`~vyntri.model.Vyntri` model.
 
-Every public parameter is validated here (Master spec §17). Defaults carry
-their provenance in docstrings and are documented in the README (§73):
+Every public parameter is validated here. Defaults are documented in the
+README:
 
 - ``backbone="mobilenet_v3_small"`` -- default; v1.5.0 also ships
   ``"resnet18"``, ``"resnet50"``, ``"efficientnet_b0"``, and
   ``"convnext_tiny"`` via the shared registry. ``"auto"`` selects at fit time.
-- ``adaptation="fk"`` + ``shrinkage="diagonal"`` -- the configuration that won
-  the V3 research matrix (fk+diag best in 14/20 dataset x backbone cells;
-  V3 report §2, §3).
-- ``regularization=1e-4`` -- the V3 baseline lambda. V3 report §13 notes a
-  lambda sweep is not yet part of the research archive; this default is a
-  documented baseline, not a claimed optimum.
+- ``adaptation="fk"`` + ``shrinkage="diagonal"`` -- the default analytic
+  configuration.
+- ``regularization=1e-4`` -- a documented baseline ridge lambda, not a
+  claimed optimum; no lambda sweep is performed.
 - ``candidates=None`` -- subset of backbones for ``auto`` selection.
 
-v0.3 additions (Master spec §17, §18, §50):
+Introspection helpers:
 - :meth:`describe` returns structured parameter documentation.
 - :meth:`to_json` / :meth:`from_json` for JSON round-trip.
 - :meth:`__repr__` shows non-default values for quick inspection.
@@ -70,7 +68,7 @@ _PARAM_META: Dict[str, Dict[str, Any]] = {
         "default": "fk",
         "valid_values": VALID_ADAPTATION,
         "description": "Feature projection: 'fk' (FK/discriminative whitening, default), "
-        "'slce' (supervised linear centroid-encoder, v0.8, advanced), or "
+        "'slce' (supervised linear centroid-encoder, advanced), or "
         "'none' (raw features).",
         "example": "slce",
         "cache_implications": "None — projection is fitted, not cached.",
@@ -82,7 +80,7 @@ _PARAM_META: Dict[str, Dict[str, Any]] = {
         "default": "diagonal",
         "valid_values": VALID_SHRINKAGE,
         "description": "Covariance shrinkage target for the FK within-class covariance: "
-        "'diagonal' (default), 'ledoit_wolf' (v0.8: data-estimated intensity "
+        "'diagonal' (default), 'ledoit_wolf' (data-estimated intensity "
         "toward scaled identity, Ledoit & Wolf 2004), or 'none'.",
         "example": "ledoit_wolf",
         "cache_implications": "None — projection is fitted, not cached.",
@@ -221,7 +219,7 @@ _PARAM_META: Dict[str, Dict[str, Any]] = {
     },
 }
 
-# Parameters that feed into the feature cache key (§10).
+# Parameters that feed into the feature cache key.
 _CACHE_RELEVANT = ("dtype", "input_size", "backbone", "cache_dir")
 
 
@@ -242,21 +240,22 @@ class Config:
 
     # Layer 3 controls ---------------------------------------------------
     backbone: str = "mobilenet_v3_small"
-    """Backbone name from the registry, or ``"auto"`` (v0.7) to select it at
-    fit time. v0.4: ``"mobilenet_v3_small"`` (default, 576-d),
-    ``"resnet18"`` (512-d), or ``"resnet50"`` (2048-d). "auto" scores all
-    candidates cheaply (LogME), validates the top-k with the configured
-    analytic pipeline on the validation split, and selects the winner
-    (validation-only; the test split is never used)."""
+    """Backbone name from the registry, or ``"auto"`` to select it at fit
+    time: ``"mobilenet_v3_small"`` (default, 576-d), ``"resnet18"`` (512-d),
+    ``"resnet50"`` (2048-d), ``"efficientnet_b0"`` (1280-d), or
+    ``"convnext_tiny"`` (768-d). "auto" scores the candidates cheaply
+    (LogME), validates the top-k with the configured analytic pipeline on the
+    validation split, and selects the winner (validation-only; the test split
+    is never used)."""
 
     adaptation: str = "fk"
     """Feature adaptation: ``"fk"`` (FK/discriminative whitening, default),
-    ``"slce"`` (supervised linear centroid-encoder, v0.8, advanced), or
+    ``"slce"`` (supervised linear centroid-encoder, advanced), or
     ``"none"`` (raw features). Cache implications: none."""
 
     shrinkage: str = "diagonal"
     """Covariance shrinkage target for the FK within-class covariance:
-    ``"diagonal"`` (default), ``"ledoit_wolf"`` (v0.8, data-estimated
+    ``"diagonal"`` (default), ``"ledoit_wolf"`` (data-estimated
     intensity toward scaled identity, Ledoit & Wolf 2004), or ``"none"``.
     No effect without ``adaptation="fk"``."""
 
@@ -316,7 +315,7 @@ class Config:
 
     # ------------------------------------------------------------------
     def __repr__(self) -> str:
-        """Show non-default values for quick inspection (§18)."""
+        """Show non-default values for quick inspection."""
         ref = Config()
         changed = {}
         for f in fields(self):
@@ -335,7 +334,7 @@ class Config:
         if self.backbone != "auto" and self.backbone not in available_backbones():
             raise ConfigurationError(
                 f"Invalid backbone {self.backbone!r}. Available backbones: "
-                f"{available_backbones()}, or 'auto' (v0.7) to select at fit time."
+                f"{available_backbones()}, or 'auto' to select at fit time."
             )
         if self.adaptation not in VALID_ADAPTATION:
             raise ConfigurationError(
@@ -400,7 +399,7 @@ class Config:
             )
 
     # ------------------------------------------------------------------
-    # Export / import (v0.3, §18, §50)
+    # Export / import
     # ------------------------------------------------------------------
     def to_dict(self) -> dict:
         """Plain-dict view of the configuration (JSON-serializable)."""
@@ -436,12 +435,12 @@ class Config:
         return cls(**migrated)
 
     def to_json(self, indent: int = 2) -> str:
-        """Serialize the configuration to a JSON string (§50)."""
+        """Serialize the configuration to a JSON string."""
         return json.dumps(self.to_dict(), indent=indent, sort_keys=True)
 
     @classmethod
     def from_json(cls, text: str) -> "Config":
-        """Build a validated Config from a JSON string (§50)."""
+        """Build a validated Config from a JSON string."""
         return cls.from_dict(json.loads(text))
 
     def copy(self, **overrides) -> "Config":
@@ -459,7 +458,7 @@ class Config:
         return Config.from_dict(values)
 
     # ------------------------------------------------------------------
-    # Parameter documentation (v0.3, §17)
+    # Parameter documentation
     # ------------------------------------------------------------------
     @staticmethod
     def describe() -> Dict[str, Dict[str, Any]]:
@@ -472,7 +471,7 @@ class Config:
         return {k: dict(v) for k, v in _PARAM_META.items()}
 
     def describe_param(self, name: str) -> Dict[str, Any]:
-        """Return documentation for a single parameter (§17).
+        """Return documentation for a single parameter.
 
         Raises :class:`ConfigurationError` for unknown parameter names.
         """
@@ -489,18 +488,18 @@ class Config:
         """Return the subset of config values that affect the feature cache key.
 
         These are the parameters that, when changed, produce a different
-        cache entry (Master spec §10).
+        cache entry.
         """
         return {k: getattr(self, k) for k in _CACHE_RELEVANT}
 
     # ------------------------------------------------------------------
-    # Cross-field interaction notes (v0.3, §17)
+    # Cross-field interaction notes
     # ------------------------------------------------------------------
     def interaction_notes(self) -> List[str]:
         """Human-readable notes about cross-field interactions.
 
         Returns a list of note strings describing how the current parameter
-        values interact (e.g., shrinkage is ignored when whitening='none').
+        values interact (e.g., shrinkage is ignored when adaptation='none').
         """
         notes: List[str] = []
         if self.adaptation in ("none", "slce") and self.shrinkage != "none":
@@ -517,7 +516,7 @@ class Config:
             )
         if self.adaptation == "slce":
             notes.append(
-                "adaptation='slce' (v0.8, advanced) is not supported by the "
+                "adaptation='slce' (advanced) is not supported by the "
                 "statistics-only model.update() path; re-fit to continue analytic "
                 "continual learning."
             )
@@ -545,7 +544,7 @@ class Config:
         return notes
 
     # ------------------------------------------------------------------
-    # Critical-parameter change detection (v0.3, §18)
+    # Critical-parameter change detection
     # ------------------------------------------------------------------
     # Parameters that require re-extraction of features when changed.
     _CRITICAL_EXTRACT = frozenset({"backbone", "dtype", "input_size"})

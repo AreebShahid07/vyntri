@@ -1,4 +1,4 @@
-"""Evaluation metrics (v0.1)."""
+"""Evaluation metrics."""
 
 from .metrics import evaluate_classification
 

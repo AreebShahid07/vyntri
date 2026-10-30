@@ -1,4 +1,4 @@
-"""Feature extraction and caching (v0.1)."""
+"""Feature extraction and caching."""
 
 from .cache import FeatureCache, FeatureMatrix, cache_key
 from .extractor import FeatureExtractor

@@ -1,6 +1,6 @@
-"""Sufficient statistics for continual analytic updates (v0.2, Master spec §25-26).
+"""Sufficient statistics for continual analytic updates.
 
-The v0.2 design maintains, in the *raw feature space*:
+The design maintains, in the *raw feature space*:
 
 - ``n`` -- total training samples seen,
 - ``xtx`` -- the uncentered Gram ``X^T X`` (float64, ``d x d``),
@@ -16,8 +16,8 @@ as a joint refit over all data would:
   sums of ``X~ = (X - mean) W``, both computable from the statistics.
 
 The old raw features are never retained: ``update()`` consumes only the new
-batch, which is the honest benefit (privacy/statelessness). Memory note
-(V3 report §7): the statistics are ``O(d^2)``, so they beat raw features only
+batch, which is the honest benefit (privacy/statelessness). Memory note:
+the statistics are ``O(d^2)``, so they beat raw features only
 when ``n >> d``; at ``n < d`` raw features are smaller. This is documented,
 not hidden.
 

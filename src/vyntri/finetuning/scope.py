@@ -1,23 +1,20 @@
-"""Fine-tuning scopes (v0.5, Master spec §28, §52).
+"""Fine-tuning scopes.
 
 Gradient fine-tuning is standard practice, not a Vyntri invention. The
-block-level scope grouping follows the V3 research ``GradientRefiner``
-(``vyntri-research/vyntri/refinement/fine_tune.py``): parameters are grouped
-at block granularity in forward order, and a scope unfreezes the trailing
+block-level scope grouping works as follows: parameters are grouped at
+block granularity in forward order, and a scope unfreezes the trailing
 groups. That is what makes the scopes *architecture-aware* without
 hardcoding module paths -- ``last_block`` means ResNet's ``layer4`` and
 MobileNet's final feature block on their respective architectures.
 
-Public scope semantics (Master spec §28):
+Public scope semantics:
 
 - ``last_layer`` -- train only the new linear head; the backbone stays
   fully frozen (a linear probe on frozen features).
 - ``last_block`` -- the head plus the backbone's last feature block.
 - ``full`` -- the head plus the entire backbone.
 
-Optimizer defaults (Adam, lr=1e-3, weight_decay=1e-4, 3 epochs, batch 32)
-follow the V3 Stage 9 budgeted fine-tuning protocol (V3 19.3, the refiner
-defaults).
+Optimizer defaults: Adam, lr=1e-3, weight_decay=1e-4, 3 epochs, batch 32.
 """
 
 from __future__ import annotations
@@ -57,7 +54,7 @@ def _parameter_groups(model: nn.Module) -> List[str]:
     ``layer4.0`` (first two name parts when the second is numeric), otherwise
     the first part only. This yields one group per conv block, which maps
     cleanly to the trailing-block scopes on both MobileNet and ResNet style
-    backbones (same approach as the V3 research GradientRefiner).
+    backbones.
     """
     groups: Dict[str, None] = {}
     for name, _ in model.named_parameters():

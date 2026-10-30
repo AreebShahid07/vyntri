@@ -1,14 +1,13 @@
 """Covariance shrinkage for the FK within-class covariance.
 
-Generic form (Master spec §7)::
+Generic form::
 
     Sigma_shrink = (1 - alpha) * Sigma + alpha * T
 
 Targets:
 
-- ``diagonal`` -- ``T = diag(Sigma)``, the per-feature variances. This is the
-  V3-validated default (V3 report §3: diagonal target helps 46/60 cells).
-- ``ledoit_wolf`` (v0.8) -- ``T = mu * I`` (scaled identity preserving total
+- ``diagonal`` -- ``T = diag(Sigma)``, the per-feature variances (default).
+- ``ledoit_wolf`` -- ``T = mu * I`` (scaled identity preserving total
   variance) with the intensity *data-estimated* by the Ledoit-Wolf
   estimator (Ledoit & Wolf, "A Well-Conditioned Estimator for Large-
   Dimensional Covariance Matrices", J. Multivariate Analysis 88(2), 2004).
@@ -17,13 +16,12 @@ Targets:
   (the intensity is estimated from the data). Because the estimator needs
   per-sample fourth-order moments, it is computed from *raw features* at the
   initial fit; the statistics-only continual-update path raises a clear
-  error for this target (Master spec §26, §86: statistics-only updates apply
-  where the method supports them).
+  error for this target instead of silently approximating it.
 - ``none`` -- no shrinkage.
 
 The covariance is estimated from *sufficient statistics* (``X^T X``, per-class
 sums, counts) so the same estimator serves both the initial fit and
-continual updates (v0.2): ``within_class_covariance(features, labels)`` is a
+continual updates: ``within_class_covariance(features, labels)`` is a
 thin wrapper that builds the statistics and delegates.
 """
 
@@ -173,7 +171,7 @@ def shrink_within_class_from_stats(
 ) -> ShrinkageResult:
     """Shrink the pooled within-class covariance from sufficient statistics.
 
-    ``precomputed_covariance`` (v0.8) supplies a raw-feature covariance for
+    ``precomputed_covariance`` supplies a raw-feature covariance for
     methods that need data beyond the sufficient statistics: ``ledoit_wolf``
     requires per-sample fourth-order moments, so the caller must compute it
     from raw features (``fit``) and pass it here; the statistics-only
@@ -243,7 +241,7 @@ def shrink_within_class(
 ) -> ShrinkageResult:
     """Estimate the pooled within-class covariance with optional shrinkage.
 
-    ``ledoit_wolf`` is computed from the raw class-centered data (v0.8).
+    ``ledoit_wolf`` is computed from the raw class-centered data.
     """
     features = np.asarray(features, dtype=np.float64)
     n, _ = features.shape

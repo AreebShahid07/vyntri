@@ -2,30 +2,46 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 *.egg-info/
+.coverage
+.coverage.*
+htmlcov/
 
-# Virtual environments
+# Virtual environments and local secrets
 .venv/
 venv/
+env/
+.env
+.env.*
 
-# Vyntri feature cache
+# Vyntri feature cache and saved models
 .vyntri_cache/
+*.vyntri
+
+# Model weights
+*.pt
+*.pth
+*.ckpt
 
 # Build artifacts
 build/
 dist/
 
-# IDE
+# IDE / editor / local tool state
 .idea/
 .vscode/
+.freebuff/
+.ipynb_checkpoints/
 
 # OS
 .DS_Store
 Thumbs.db
 
-# Notebook-generated artifacts (created when the classroom notebooks run)
+# Artifacts created by running the notebooks, examples, and benchmark
 notebooks/*_data/
-notebooks/*.vyntri
 notebooks/predictions.csv
+predictions.csv
 benchmark_data/
 benchmark_results.json

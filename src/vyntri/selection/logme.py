@@ -1,4 +1,4 @@
-"""LogME transferability score (v0.7, Master spec §12, §54).
+"""LogME transferability score.
 
 Established research: You et al., "LogME: Practical Assessment of Pre-trained
 Models for Transfer Learning", ICML 2021 (https://proceedings.mlr.press/v139/you21b.html).
@@ -9,20 +9,14 @@ model, with the weight prior ``alpha`` and noise precision ``beta`` estimated
 by fixed-point iteration. The reported score is the mean evidence over
 classes. Higher LogME => the representation is expected to transfer better.
 
-This is a faithful NumPy port of the Vyntri research implementation
-(``vyntri-research/vyntri/selection/logme.py``), which itself follows the
-official reference (https://github.com/thuml/LogME): SVD of the feature
+This is a NumPy implementation that follows the official reference
+(https://github.com/thuml/LogME): SVD of the feature
 matrix, per-class evidence maximization over the singular spectrum, epsilon
 1e-5, at most 11 fixed-point iterations, convergence when the relative change
 of alpha/beta is below 1e-3.
 
-Why LogME is the v0.7 default scorer: the V3 Stage-6 selection benchmark
-measured ranking quality (Spearman, top-1 selection accuracy, regret vs the
-oracle backbone) for LogME / H-score / LEEP / NLEEP / PACTran across five
-datasets (CIFAR-10, SVHN, FMNIST, Oxford-Pets, CIFAR-100). LogME picked the
-oracle backbone in 4/5 datasets with zero regret; LEEP was unreliable
-(1/5) and is deliberately not exposed. The scorer is a literature method,
-not a Vyntri invention.
+LogME is the only scorer exposed for backbone selection. The scorer is a
+literature method, not a Vyntri invention.
 """
 
 from __future__ import annotations
@@ -46,7 +40,7 @@ class LogME:
 
     The score is computed on the *deterministic train split* only; the
     validation split (and never the test split) is reserved for the
-    top-k analytic validation that follows scoring (Master spec §4, §12).
+    top-k analytic validation that follows scoring.
     """
 
     def __init__(self) -> None:

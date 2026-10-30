@@ -1,4 +1,4 @@
-"""Dataset loading / layout detection tests (Master spec §13, §14)."""
+"""Dataset loading / layout detection tests."""
 
 from __future__ import annotations
 

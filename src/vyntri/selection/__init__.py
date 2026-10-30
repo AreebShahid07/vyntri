@@ -1,4 +1,4 @@
-"""Backbone auto-selection (v0.7, Master spec §12, §54)."""
+"""Backbone auto-selection."""
 
 from .logme import LogME
 from .selector import BackboneSelector, SelectionResult

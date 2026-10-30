@@ -3,14 +3,14 @@
 Rapid analytic adaptation of pretrained vision representations, CPU-first.
 
     from vyntri import Vyntri
+    from vyntri.data import split
 
+    s = split("./dataset", train=0.7, test=0.2, seed=42)
     model = Vyntri()
-    model.fit("./dataset")
-    print(model.evaluate("./test").accuracy)
+    model.fit(s.train, val=s.val)
+    print(model.evaluate(s.test).accuracy)
     pred = model.predict("./image.jpg")
     print(pred.label, pred.confidence)
-
-Research foundation lives in the separate ``vyntri-research`` repository.
 """
 
 from .model import Vyntri

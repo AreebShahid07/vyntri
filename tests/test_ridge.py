@@ -1,4 +1,4 @@
-"""Analytic ridge tests (Master spec §8, §40, §80)."""
+"""Analytic ridge tests."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def test_ridge_duplicated_features():
 
 
 def test_ridge_float32_cached_features_do_not_degrade():
-    """Regression for V3 EXP-STAGE5-002: float32 solve degrades at n < d.
+    """Regression: a float32 solve degrades at n < d.
 
     The public library must promote the solve to float64; a float32 cached
     feature matrix must therefore give the same weights as float64 input.
@@ -85,7 +85,7 @@ def test_ridge_float32_vs_naive_float32_solve():
     clf = AnalyticRidge(lambda_reg=1e-4).fit(X, y)
     assert not np.allclose(W_naive, clf.W, atol=1e-3), (
         "If the naive float32 solve matches the float64 solve, the test scenario "
-        "no longer reproduces the V3 bug -- reconsider the n/d ratio."
+        "no longer reproduces the float32 degradation -- reconsider the n/d ratio."
     )
 
 

@@ -1,4 +1,4 @@
-"""Backbone auto-selection (v0.7, Master spec §12, §54).
+"""Backbone auto-selection.
 
 ``Vyntri(backbone=\"auto\")`` resolves to a concrete backbone at fit time by:
 
@@ -10,13 +10,11 @@
 4. **selecting** the best validation performer (ties broken toward the
    cheaper, lower parameter-count backbone -- the CPU classroom priority);
 5. **freezing** the selection -- the winner is then fit as a normal model and
-   refit on train + validation (V3 41.2); the final test split is never
-   inspected during selection (Master spec §4, §12).
+   refit on train + validation; the final test split is never inspected
+   during selection.
 
-Ranking quality is research-validated (V3 Stage 6, five datasets): LogME
-picked the oracle backbone in 4/5 datasets with zero regret. The selector
-keeps the Master spec §59 interface -- ``score`` / ``rank`` / ``select`` --
-and returns a :class:`SelectionResult` in advanced mode.
+The selector exposes a ``score`` / ``rank`` / ``select`` interface and
+returns a :class:`SelectionResult` in advanced mode.
 """
 
 from __future__ import annotations
@@ -37,11 +35,11 @@ VALID_METRICS = ("logme",)
 
 @dataclass
 class SelectionResult:
-    """Outcome of backbone auto-selection (§23).
+    """Outcome of backbone auto-selection.
 
     ``selected_accuracy`` is the *selection* accuracy: validation accuracy of
     the top-k winner measured before the final refit. After the model refits
-    on train + validation (V3 41.2), ``refit_val_acc`` reports the refit
+    on train + validation, ``refit_val_acc`` reports the refit
     model's accuracy on the validation split for transparency -- it is never
     used for selection.
     """
@@ -83,7 +81,7 @@ class SelectionResult:
 
 
 class BackboneSelector:
-    """Score, rank, and select among candidate backbones (spec §59).
+    """Score, rank, and select among candidate backbones.
 
     Pure decision logic: given per-candidate train/validation feature
     matrices, it scores with LogME, ranks, validates the top-k with the
@@ -102,7 +100,7 @@ class BackboneSelector:
         if metric not in VALID_METRICS:
             raise ConfigurationError(
                 f"Invalid selection metric {metric!r}. Valid metrics: {VALID_METRICS}. "
-                "Only LogME is research-validated for public use so far (V3 Stage 6)."
+                "Only LogME is currently supported."
             )
         if top_k < 1:
             raise ConfigurationError(f"top_k must be >= 1, got {top_k}.")
@@ -128,7 +126,7 @@ class BackboneSelector:
 
         Selection is validation-only; the test split is never part of this
         call. Returns a :class:`SelectionResult`; the caller refits the
-        winner on train + validation (V3 41.2).
+        winner on train + validation.
         """
         if not candidates:
             raise ConfigurationError("No candidate backbones to select from.")
@@ -152,7 +150,7 @@ class BackboneSelector:
 
         # Selection: best validation accuracy; ties are broken toward the
         # cheaper (lower parameter-count) backbone, prioritizing the CPU
-        # classroom use case (Master spec §11). The LogME score already did
+        # classroom use case. The LogME score already did
         # its job in ranking which candidates reach top-k.
         def key(name):
             return (

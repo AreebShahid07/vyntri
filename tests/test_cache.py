@@ -1,4 +1,4 @@
-"""Feature cache tests (Master spec §10, §80)."""
+"""Feature cache tests."""
 
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ def test_key_changes_with_provenance():
 
 def test_key_changes_with_backbone_identity():
     """Registered backbones have distinct identities, so the same dataset
-    never reuses features extracted by another backbone (§10 provenance)."""
+    never reuses features extracted by another backbone (provenance)."""
     identity = {"digest": "d1", "path": "/p"}
     mb = backbone_identity("mobilenet_v3_small")
     rn = backbone_identity("resnet18")

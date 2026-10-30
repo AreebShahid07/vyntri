@@ -1,4 +1,4 @@
-"""Continual learning via sufficient statistics (v0.2)."""
+"""Continual learning via sufficient statistics."""
 
 from .statistics import SufficientStatistics
 

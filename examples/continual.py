@@ -1,4 +1,4 @@
-"""Vyntri continual learning example (v0.2, Master spec §25).
+"""Vyntri continual learning example.
 
     python examples/continual.py ./initial ./new_data ./test
 

@@ -1,8 +1,8 @@
-"""Explicit result objects (Master spec §23).
+"""Explicit result objects.
 
 Common fields are accessible directly: ``results.accuracy``,
 ``results.macro_f1``, ``results.timings``, ``results.confusion_matrix``.
-SelectionResult arrives with automatic backbone selection (v0.7).
+SelectionResult is produced by automatic backbone selection.
 """
 
 from __future__ import annotations
@@ -126,7 +126,7 @@ class EvaluationResult:
 
 @dataclass
 class UpdateResult:
-    """Output of ``model.update("./new_data")`` (v0.2).
+    """Output of ``model.update("./new_data")``.
 
     ``in_sample_accuracy`` is accuracy on the update batch itself -- it is
     NOT a held-out evaluation (use :meth:`evaluate` for that).
@@ -154,12 +154,12 @@ class UpdateResult:
 
 @dataclass
 class FineTuneResult:
-    """Output of ``model.fine_tune(...)`` (v0.5).
+    """Output of ``model.fine_tune(...)``.
 
     ``best_validation_accuracy`` is the accuracy of the best-on-validation
-    checkpoint -- the checkpoint restored into the model (Master spec §28:
-    validation is used for tuning and checkpoint selection; the final test
-    set is never used during fitting).
+    checkpoint -- the checkpoint restored into the model (validation is
+    used for tuning and checkpoint selection; the final test set is never
+    used during fitting).
     """
 
     scope: str

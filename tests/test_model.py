@@ -43,7 +43,7 @@ def test_fit_and_evaluate_pipeline(tmp_path):
     assert result.n_samples == 20
     assert set(result.class_names) == {"blue", "green", "red", "yellow"}
 
-    # Evaluation must not change state (test-set immutability, §69)
+    # Evaluation must not change state (test-set immutability)
     assert model.state == "fitted"
 
 
@@ -87,7 +87,7 @@ def test_predict_batch_csv_json_output(tmp_path):
 
 
 def test_resnet18_backbone_pipeline(tmp_path):
-    """End-to-end fit/evaluate with the v0.4 ResNet18 backbone (§51).
+    """End-to-end fit/evaluate with the ResNet18 backbone.
     Downloads ResNet18 ImageNet weights on first use (torch hub caches them)."""
     data = make_image_dataset(tmp_path / "train_data", classes=("red", "green", "blue", "yellow"), per_class=8)
     test = make_image_dataset(tmp_path / "test_data", classes=("red", "green", "blue", "yellow"), per_class=5, seed=99)
@@ -109,7 +109,7 @@ def test_resnet18_backbone_pipeline(tmp_path):
 
 
 def test_resnet50_backbone_pipeline(tmp_path):
-    """End-to-end fit/evaluate with the v0.4 ResNet50 backbone (§51).
+    """End-to-end fit/evaluate with the ResNet50 backbone.
     Downloads ResNet50 ImageNet weights on first use (torch hub caches them)."""
     data = make_image_dataset(tmp_path / "train_data", classes=("red", "green", "blue"), per_class=6)
     test = make_image_dataset(tmp_path / "test_data", classes=("red", "green", "blue"), per_class=4, seed=99)
@@ -245,7 +245,7 @@ def test_adaptation_none_pipeline(tmp_path):
 
 def test_post_fit_config_mutation_does_not_change_inference(tmp_path):
     """Mutating model.config after fit must not silently change the trained
-    model: post-fit operations read the fitted (resolved) config (§18)."""
+    model: post-fit operations read the fitted (resolved) config."""
     data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
     model = _fast_model(tmp_path).fit(str(data))
     img = str(data / "blue" / "blue_05.png")

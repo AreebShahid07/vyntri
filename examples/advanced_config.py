@@ -1,12 +1,13 @@
-"""Vyntri advanced configuration (Master spec §61, §64).
+"""Vyntri advanced configuration.
 
-    python examples/advanced_config.py ./dataset ./test
+    python examples/advanced_config.py ./dataset
 
-Demonstrates the v0.3 configuration layer: validated constructor
+where ./dataset is a folder-per-class image directory. Demonstrates the
+configuration layer: validated constructor
 parameters, structured documentation (describe), JSON export/import, and
 interaction notes -- the "controlled experiment" workflow:
 
-    Vyntri(backbone=..., whitening=..., shrinkage=..., ...)
+    Vyntri(backbone=..., adaptation=..., shrinkage=..., ...)
 """
 
 from __future__ import annotations
@@ -14,18 +15,18 @@ from __future__ import annotations
 import sys
 
 from vyntri import Config, Vyntri
+from vyntri.data import split
 
 
 def main() -> None:
     if len(sys.argv) < 2:
         print(__doc__)
         sys.exit(1)
-    dataset = sys.argv[1]
-    test = sys.argv[2] if len(sys.argv) > 2 else None
+    s = split(sys.argv[1], train=0.7, test=0.2, seed=42)
 
     # --- Layer 3: controlled experiment --------------------------------
     model = Vyntri(
-        whitening="fk",
+        adaptation="fk",
         shrinkage="diagonal",
         shrinkage_alpha=0.25,
         regularization=1e-3,
@@ -48,13 +49,12 @@ def main() -> None:
     restored = Config.from_json(cfg_json)
     assert restored == model.config, "JSON round-trip must preserve config"
 
-    model.fit(dataset)
-    print(f"\nFit with {model.config.whitening} whitening, "
+    model.fit(s.train, val=s.val)
+    print(f"\nFit with {model.config.adaptation} adaptation, "
           f"{model.config.shrinkage} shrinkage (alpha={model.config.shrinkage_alpha})")
 
-    if test is not None:
-        result = model.evaluate(test)
-        print(f"Test accuracy: {result.accuracy:.3f}")
+    result = model.evaluate(s.test)
+    print(f"Test accuracy: {result.accuracy:.3f}")
 
     # --- What changes invalidate what ------------------------------------
     print("\nIf you changed dtype to float64:")

@@ -1,6 +1,6 @@
 """Feature matrix container and provenance-keyed disk cache.
 
-Cache keys (Master spec §10) must include enough provenance to prevent
+Cache keys must include enough provenance to prevent
 incorrect reuse: dataset fingerprint (path + file sizes + mtimes), backbone
 identity (name + exact pretrained weights), preprocessing/transform version,
 extractor version, dtype, and cache schema version.

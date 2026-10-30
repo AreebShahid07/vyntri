@@ -1,9 +1,7 @@
-"""Deterministic accuracy-target / time-budget escalation scheduler (v0.6).
+"""Deterministic accuracy-target / time-budget escalation scheduler.
 
-Ports the V3 Phase 7 escalation ladder (research: ``vyntri/refinement/
-scheduler.py``) to the public stack. Master spec §29 (target accuracy),
-§30 (time budget), §56, §59 (``propose`` / ``observe`` / ``stop``), §68
-(performance accounting).
+Drives ``Vyntri.fit(..., target_accuracy=..., max_time_seconds=...)`` through
+a ``propose`` / ``observe`` / ``stop`` interface.
 
 The ladder, cheapest first (each rung validated on the validation split
 only -- the final test set is never touched):
@@ -11,18 +9,18 @@ only -- the final test set is never touched):
 - ``ridge``               analytic ridge on raw frozen features (cheapest).
 - ``fk``                  the full *configured* analytic pipeline (FK +
                           shrinkage + ridge). Skipped from the ladder when
-                          ``whitening="none"`` (it would duplicate ``ridge``).
+                          ``adaptation="none"`` (it would duplicate ``ridge``).
 - ``refine_last_layer``   limited, budget-aware gradient refinement
-                          (head-only fine-tuning, V3 Stage 9 protocol).
+                          (head-only fine-tuning).
 
 Rules (deterministic and explainable):
 
 - stop as soon as a stage reaches ``target_accuracy``;
-- ``max_time_s`` budgets the ladder only (V3 41.1): it starts when the
+- ``max_time_s`` budgets the ladder only: it starts when the
   ladder starts, i.e. after feature extraction (which is cached and reported
   separately). The first stage always runs so a fitted model is always
   produced; remaining stages are skipped with reason ``budget_exhausted``;
-- selection is validation-only (V3 41.2). The selected analytic
+- selection is validation-only. The selected analytic
   configuration is refit on train + validation before being returned; the
   gradient refinement artifact is time-budgeted training output and is not
   re-run.
@@ -93,7 +91,7 @@ class ScheduleResult:
 
     ``best_accuracy`` is the *selection* accuracy: validation accuracy of
     the train-fitted model for the best stage. If the analytic winner was
-    refit on train + validation (V3 41.2), ``refit_val_acc`` reports the
+    refit on train + validation, ``refit_val_acc`` reports the
     refit model's accuracy on the validation split for transparency -- it is
     never used for selection.
     """
@@ -119,7 +117,7 @@ class ScheduleResult:
             "seed": self.seed,
             "total_s": round(self.total_s, 4),
             "target_reached": self.target_reached,
-            # V3 41.1: the budget covers the adaptation ladder only.
+            # The budget covers the adaptation ladder only.
             "budget_scope": "adaptation_ladder_only",
             "refit_on_train_val": self.refit_on_train_val,
             "refit_s": round(self.refit_s, 4),
@@ -131,7 +129,7 @@ class ScheduleResult:
 class EscalationScheduler:
     """Run the cheap-methods-first ladder until target or budget is hit.
 
-    Pure decision-maker (Master spec §59): :meth:`propose` asks for the next
+    Pure decision-maker: :meth:`propose` asks for the next
     stage, :meth:`observe` records its outcome, :meth:`stop` reports whether
     the run should end. The caller (``Vyntri.fit``) executes stages and feeds
     back ``(accuracy, fit_s)``. Every decision is recorded in
@@ -143,7 +141,7 @@ class EscalationScheduler:
         Stop as soon as a stage's validation accuracy reaches this value.
         Must be in ``(0, 1]``.
     max_time_s:
-        Wall-clock budget for the ladder (V3 41.1: adaptation only, starts
+        Wall-clock budget for the ladder (adaptation only, starts
         when the ladder starts). The first stage always runs so a fitted
         model is always produced; remaining stages are skipped with reason
         ``budget_exhausted``. Must be ``> 0``.

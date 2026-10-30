@@ -1,4 +1,4 @@
-"""Model serialization (v0.1)."""
+"""Model serialization."""
 
 from .io import load_model, save_model
 

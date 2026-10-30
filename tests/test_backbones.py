@@ -1,4 +1,4 @@
-"""Backbone registry tests (Master spec §11, §51). Metadata only -- no
+"""Backbone registry tests. Metadata only -- no
 pretrained weight downloads here (model-level tests cover loading)."""
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ def test_backbone_identity_is_weight_specific():
 
 
 def test_shared_preprocessing_for_all_backbones():
-    """v1.5.0 keeps a single ImageNet preprocessing system (§51): all backbones
+    """A single ImageNet preprocessing system is shared: all backbones
     use the same transform, so transform identity is backbone-independent."""
     assert get_transform(224) is not None
     assert transform_identity(224) == transform_identity(224)

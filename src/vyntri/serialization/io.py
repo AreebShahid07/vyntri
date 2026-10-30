@@ -1,4 +1,4 @@
-"""Model persistence (Master spec §24).
+"""Model persistence.
 
 The artifact is a **zip archive** containing ``metadata.json`` (all scalar
 state) plus one ``.npy`` per numpy array. There is no pickle involved, so
@@ -14,9 +14,10 @@ Layout::
 ``{"__vyntri_array__": "<name>"}`` markers; loading restores them in place.
 
 The schema is versioned: loading a newer/unknown schema is rejected
-explicitly. Backbone weights are NOT stored -- the backbone is reconstructed
-from the saved config (its pretrained weights are deterministic given the
-registry identity).
+explicitly. Pretrained backbone weights are NOT stored -- the backbone is
+reconstructed from the saved config (its pretrained weights are
+deterministic given the registry identity). Fine-tuned weights, when
+present, are stored as ``.npy`` arrays like any other state.
 """
 
 from __future__ import annotations

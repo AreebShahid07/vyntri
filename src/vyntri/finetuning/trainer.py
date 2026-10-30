@@ -1,11 +1,11 @@
-"""Gradient fine-tuning loop (v0.5, Master spec §28, §52).
+"""Gradient fine-tuning loop.
 
 Runs a fixed-epoch Adam loop over a :class:`FineTunedModel`, validates on a
 held-out split after every epoch, keeps the best-on-validation checkpoint,
 and restores it at the end ("use validation for checkpoint selection").
 
-Default hyperparameters (Adam, lr=1e-3, weight_decay=1e-4, 3 epochs) are the
-V3 Stage 9 budgeted fine-tuning protocol (V3 19.3). Validation accuracy is
+Default hyperparameters: Adam, lr=1e-3, weight_decay=1e-4, 3 epochs.
+Validation accuracy is
 reported per epoch and used for selection; the final test set is never
 touched here.
 """
@@ -56,9 +56,9 @@ def train_finetuned(
 ) -> Dict[str, object]:
     """Run the gradient loop; return the best-on-validation checkpoint.
 
-    ``max_time_s`` bounds the loop (research V3 41.1): training stops after
+    ``max_time_s`` bounds the loop: training stops after
     the current epoch once the budget is exceeded, keeping the best-on-
-    validation checkpoint seen so far. Used by the v0.6 escalation
+    validation checkpoint seen so far. Used by the escalation
     scheduler's ``refine_last_layer`` rung.
 
     Returns a dict with ``best_val_acc``, ``history`` (per-epoch loss /

@@ -1,4 +1,4 @@
-"""v0.8 advanced analytic methods tests (Master spec §31-32, §7, §55).
+"""Advanced analytic method tests.
 
 Covers the SLCE projection (Ghosh & Kirby 2024, faithful research port) and
 the Ledoit-Wolf shrinkage target (Ledoit & Wolf 2004, faithful port of the

@@ -1,4 +1,4 @@
-"""Gradient fine-tuning (v0.5, Master spec §28, §52).
+"""Gradient fine-tuning.
 
 Kept strictly separate from the analytic adaptation path: fine-tuning
 trains a gradient head (+ optional backbone blocks) and replaces the

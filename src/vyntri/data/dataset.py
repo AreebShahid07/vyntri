@@ -1,6 +1,6 @@
 """Folder-per-class dataset loading with stable ordering and identity.
 
-Two layouts are supported (Master spec §13):
+Two layouts are supported:
 
 - **folder-per-class**: ``root/cat/``, ``root/dog/``, ...
 - **explicit split**: ``root/train/cat/``, ``root/val/cat/``, ``root/test/cat/``
@@ -177,7 +177,7 @@ class FolderDataset:
 
 @dataclass
 class DatasetLayout:
-    """Detected dataset layout (Master spec §13/§14)."""
+    """Detected dataset layout."""
 
     root: str
     kind: str  # "folder_per_class" | "explicit"

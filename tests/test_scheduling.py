@@ -1,4 +1,4 @@
-"""v0.6 target-accuracy / time-budget scheduling tests (Master spec §29-30, §56).
+"""Target-accuracy / time-budget scheduling tests.
 
 Two layers: pure decision-logic tests of :class:`EscalationScheduler` with an
 injectable clock (no torch), and model-level integration tests of
@@ -189,7 +189,7 @@ def test_fit_target_reached_stops_at_first_stage(tmp_path):
     assert schedule["target_reached"] is True
     assert schedule["best_name"] == "ridge"
     assert model.validation_accuracy_ == schedule["best_accuracy"]
-    # V3 41.2: the analytic winner is refit on train + validation, so the
+    # The analytic winner is refit on train + validation, so the
     # stored sufficient statistics cover both splits.
     assert sum(model.sample_counts_.values()) == model.metadata_["n_train"] + model.metadata_["n_val"]
     assert schedule["refit_s"] > 0
@@ -219,6 +219,19 @@ def test_fit_escalates_full_ladder_when_target_not_met(tmp_path):
     result = model.evaluate(str(data))
     assert result.n_samples == 36
     assert result.accuracy >= 0.3  # loose bound on a deliberately hard set
+
+
+def test_fit_refinement_stage_runs_on_cached_validation_features(tmp_path):
+    # Second fit is a cache hit for train and val; refinement must still work.
+    data = _noise_dataset(tmp_path)
+    from vyntri.data import split
+    for _ in range(2):
+        s = split(str(data), train=0.7, test=0.2, seed=42)
+        model = _fast_model(tmp_path)
+        model.fit(train=s.train, val=s.val, target_accuracy=0.9999)
+    assert model.metadata_["feature_cache"].startswith("hit")
+    names = [st["name"] for st in model.metadata_["schedule"]["stages"]]
+    assert names == ["ridge", "fk", "refine_last_layer"]
 
 
 def test_fit_time_budget_skips_expensive_stages(tmp_path):

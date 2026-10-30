@@ -1,4 +1,4 @@
-"""Deterministic split tests (Master spec §14, §80)."""
+"""Deterministic split tests."""
 
 from __future__ import annotations
 

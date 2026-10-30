@@ -4,11 +4,10 @@
 
 solved via ``np.linalg.solve`` (never forming the inverse explicitly).
 
-Numerical notes (Master spec §8; V3 report §13): the solve is always promoted
-to float64. Cached features are float32, and when n < d the Gram matrix
-``X^T X`` is rank-deficient; a float32 solve then degrades catastrophically
-(measured in the V3 archive, EXP-STAGE5-002: 0.22 vs 0.48 test accuracy on
-CIFAR-10/resnet50 with n=2000, d=2048). Float32 is a storage choice; the math
+Numerical notes: the solve is always promoted to float64. Cached features are
+float32, and when n < d the Gram matrix ``X^T X`` is rank-deficient, so with a
+small ``lambda`` the regularized system is badly conditioned and a float32
+solve can lose most of its precision. Float32 is a storage choice; the math
 is defined over the reals. ``lambda * I`` regularizes the diagonal, so
 ``d > n``, ``d == n``, duplicated features, and zero-variance dimensions all
 remain solvable.
@@ -74,12 +73,12 @@ class AnalyticRidge:
         per_class_sums: dict,
         class_names,
     ) -> "AnalyticRidge":
-        """Fit from sufficient statistics (continual-update path, v0.2).
+        """Fit from sufficient statistics (continual-update path).
 
         ``gram_xtx`` is ``X^T X`` of the (already projected/centered) features
         and ``per_class_sums`` maps each class to its feature sum -- exactly
         the two quantities :meth:`fit` computes from raw features, so a
-        sequential update reproduces a joint refit (V3 Stage 7).
+        sequential update reproduces a joint refit up to floating-point error.
         """
         class_names = list(class_names)
         if len(class_names) < 2:

@@ -48,7 +48,6 @@ dev = ["pytest>=7.0.0"]
 [project.urls]
 "Homepage" = "https://github.com/AreebShahid07/vyntri"
 "Source Code" = "https://github.com/AreebShahid07/vyntri"
-"Research" = "https://github.com/AreebShahid07/vyntri-research"
 "Bug Tracker" = "https://github.com/AreebShahid07/vyntri/issues"
 
 [tool.setuptools.packages.find]

@@ -1,4 +1,4 @@
-"""v0.7 backbone auto-selection tests (Master spec §12, §54, §59).
+"""Backbone auto-selection tests.
 
 Three layers: LogME scorer sanity, pure :class:`BackboneSelector` decision
 logic with stubbed scoring/validation, and model-level integration of
@@ -17,7 +17,7 @@ from conftest import make_image_dataset
 
 
 # ---------------------------------------------------------------------------
-# LogME scorer (research port, V3 Stage-6 validated)
+# LogME scorer
 # ---------------------------------------------------------------------------
 def _separable_features(n=40, d=8, gap=2.0, seed=0):
     rng = np.random.default_rng(seed)
@@ -167,7 +167,7 @@ def test_auto_fit_selects_fits_and_evaluates(tmp_path):
 
 def test_auto_fit_tie_breaks_to_cheaper_backbone(tmp_path):
     # Solid colors are trivially separable: the top-2 candidates both
-    # validate at ~100%, so the cheaper backbone wins (CPU priority, §11).
+    # validate at ~100%, so the cheaper backbone wins (CPU priority).
     data = make_image_dataset(tmp_path / "data", classes=("red", "green", "blue"), per_class=8)
     from vyntri.data import split
     s = split(str(data), train=0.7, test=0.2, seed=42)

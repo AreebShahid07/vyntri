@@ -1,8 +1,8 @@
-"""Continual learning tests (v0.2, Master spec §27, §49; V3 Stage 7).
+"""Continual learning tests.
 
 The headline claim is *measured* equivalence: sequential sufficient-statistics
 updates reproduce a joint refit over all data. At the component level (pure
-float64 math) this is exact to ~1e-9, matching V3 Stage 7. Through the full
+float64 math) this is exact to ~1e-9. Through the full
 float32-storage pipeline the equivalence is at float32 roundoff scale with
 identical predictions.
 
@@ -236,7 +236,7 @@ def test_update_order_invariance(tmp_path):
     m1.update(str(b))
     m2 = Vyntri(seed=0, num_workers=0).fit(str(b))
     m2.update(str(a))
-    # The final solution must not depend on task order (V3 17.4).
+    # The final solution must not depend on task order.
     assert np.allclose(m1.classifier_.W, m2.classifier_.W, atol=1e-5, rtol=1e-4)
 
 

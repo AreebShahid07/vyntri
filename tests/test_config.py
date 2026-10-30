@@ -1,4 +1,4 @@
-"""Config validation tests (Master spec §17, §18, §50)."""
+"""Config validation tests."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""FK projection tests (Master spec §6, §40, §80)."""
+"""FK projection tests."""
 
 from __future__ import annotations
 
@@ -129,7 +129,7 @@ def test_shrinkage_invalid_method():
     X = rng.normal(size=(20, 4))
     y = np.asarray([f"c{i % 2}" for i in range(20)])
     with pytest.raises(ProjectionError):
-        shrink_within_class(X, y, method="pooled")  # not in v0.1
+        shrink_within_class(X, y, method="pooled")  # unsupported method
 
 
 def test_make_projection_none_is_noop():

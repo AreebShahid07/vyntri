@@ -1,4 +1,4 @@
-"""Gradient fine-tuning tests (Master spec §28, §52, §45)."""
+"""Gradient fine-tuning tests."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def _resnet_backbone():
 
 
 # ----------------------------------------------------------------------
-# Scope freezing (architecture-aware, V3 Stage 9 grouping)
+# Scope freezing (architecture-aware grouping)
 # ----------------------------------------------------------------------
 def test_last_layer_freezes_backbone():
     for backbone in (_mobile_backbone(), _resnet_backbone()):
@@ -90,7 +90,7 @@ def _fitted(tmp_path, **kwargs):
 def test_fine_tune_end_to_end(tmp_path):
     model, data, s = _fitted(tmp_path)
     # A linear probe on frozen features needs enough steps to converge from
-    # random init (the V3 3-epoch protocol assumes ~60+ steps/epoch on real
+    # random init (the default 3 epochs assume many steps/epoch on real
     # datasets; this tiny dataset gives 3 steps/epoch), so use more epochs.
     result = model.fine_tune(s, scope="last_layer", epochs=12, batch_size=8, progress=False)
 
@@ -126,7 +126,7 @@ def test_fine_tune_last_block_scope(tmp_path):
     """The last_block scope trains and routes predictions correctly.
 
     On 19 training samples fine-tuning does not reliably beat the analytic
-    path (V3 head-to-head finding); the assertion is that the scope works
+    path; the assertion is that the scope works
     and the fine-tuned model is a valid classifier, not that it wins.
     """
     model, data, s = _fitted(tmp_path)

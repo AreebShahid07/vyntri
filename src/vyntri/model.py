@@ -1,17 +1,19 @@
-"""The public ``Vyntri`` model (Master spec §16, §19-§22).
+"""The public ``Vyntri`` model.
 
     from vyntri import Vyntri
+    from vyntri.data import split
 
+    s = split("./dataset", train=0.7, test=0.2, seed=42)
     model = Vyntri()
-    model.fit("./dataset")
-    print(model.evaluate("./test").accuracy)
+    model.fit(s.train, val=s.val)
+    print(model.evaluate(s.test).accuracy)
     model.predict("./image.jpg")
 
 Simple by default, configurable by design: every meaningful stage
-(backbone, whitening, shrinkage, regularization, projection dimension) is a
+(backbone, adaptation, shrinkage, regularization, projection dimension) is a
 validated constructor parameter (see :class:`~vyntri.config.Config`).
 
-State machine (Master spec §70): ``new`` -> ``fitted`` -> ``updated`` /
+State machine: ``new`` -> ``fitted`` -> ``updated`` /
 ``fine_tuned`` -> ``saved`` / ``loaded``. ``evaluate()`` never changes model
 state; ``fit()`` rebuilds state (calling it again refits with the current
 configuration and discards any previous fitted or fine-tuned state).
@@ -109,13 +111,13 @@ class Vyntri:
         self.feature_dim_: Optional[int] = None
         self.backbone_: Optional[torch.nn.Module] = None
         self.backbone_name_: Optional[str] = None
-        self.projection_ = None  # FKProjection or None (whitening="none")
+        self.projection_ = None  # FKProjection, SLCEProjection, or None (adaptation="none")
         self.classifier_: Optional[AnalyticRidge] = None
         self.finetuned_model_: Optional[FineTunedModel] = None
         self.validation_accuracy_: Optional[float] = None
-        # Backbone auto-selection result (v0.7, "backbone='auto'").
+        # Backbone auto-selection result (backbone='auto').
         self.selection_result_: Optional[SelectionResult] = None
-        # Continual state (v0.2): sufficient statistics + per-class train counts
+        # Continual state: sufficient statistics + per-class train counts
         self._stats: Optional[SufficientStatistics] = None
         self.sample_counts_: Optional[Dict[str, int]] = None
         self.metadata_: Dict[str, object] = {}
@@ -186,8 +188,8 @@ class Vyntri:
         if layout.kind == "explicit":
             if layout.val is None:
                 raise DatasetError(
-                    f"Explicit split in {path} has no val/ folder. Provide val/ or use "
-                    "a single folder-per-class layout and let Vyntri split it."
+                    f"Explicit split in {path} has no val/ folder. Provide val/ or create "
+                    "explicit splits with vyntri.data.split()."
                 )
             return layout.train, layout.val, "explicit"
         # Single folder: all images are training data.
@@ -251,23 +253,25 @@ class Vyntri:
         )
 
     # ------------------------------------------------------------------
-    # Backbone auto-selection (v0.7, Master spec §12, §54)
+    # Backbone auto-selection
     # ------------------------------------------------------------------
     def select_backbone(self, dataset: str, top_k: int = 2) -> SelectionResult:
         """Score, rank, and select a backbone for ``dataset`` (advanced mode).
 
-        Candidates are all registered backbones. Each is scored cheaply with
-        LogME on frozen features (cached), the top-k are validated with the
-        configured analytic pipeline on the validation split, and the winner
-        is selected validation-only -- the final test split is never
-        inspected. Does not fit the model: use ``Vyntri(backbone="auto")``
-        with :meth:`fit` to select and fit in one call.
+        ``dataset`` must be an explicit layout with ``train/`` and ``val/``.
+        Candidates are ``config.candidates`` when set, otherwise all
+        registered backbones. Each is scored cheaply with LogME on frozen
+        features (cached), the top-k are validated with the configured
+        analytic pipeline on the validation split, and the winner is selected
+        validation-only -- the final test split is never inspected. Does not
+        fit the model: use ``Vyntri(backbone="auto")`` with :meth:`fit` to
+        select and fit in one call.
         """
         return self._select_backbone(dataset, self.config, top_k=top_k)
 
     def _select_backbone(self, dataset, cfg, top_k: int = 2) -> SelectionResult:
-        """Extract frozen features per candidate (cached) and run the
-        selector. The split is deterministic (same seed/fractions as fit)."""
+        """Extract frozen train/val features per candidate (cached) and run
+        the selector."""
         layout = detect_layout(dataset)
         candidate_names = cfg.candidates if cfg.candidates is not None else available_backbones()
         entries: Dict[str, tuple] = {}
@@ -285,8 +289,8 @@ class Vyntri:
             if layout.kind == "explicit":
                 if layout.val is None:
                     raise DatasetError(
-                        f"Explicit split in {dataset} has no val/ folder. Provide val/ or use "
-                        "a single folder-per-class layout and let Vyntri split it."
+                        f"Explicit split in {dataset} has no val/ folder. Provide val/ or create "
+                        "explicit splits with vyntri.data.split()."
                     )
                 train_matrix, _ = self._extract(extractor, cache, layout.train, cfg)
                 val_matrix, _ = self._extract(extractor, cache, layout.val, cfg)
@@ -359,7 +363,7 @@ class Vyntri:
         max_time_seconds: Optional[float] = None,
         progress: bool = True,
     ) -> "Vyntri":
-        """Adapt to a dataset (Master spec §19).
+        """Adapt to a dataset.
 
         ``train`` is required and specifies the training data.
         ``val`` is optional and specifies the validation data.
@@ -464,7 +468,7 @@ class Vyntri:
         }
 
         try:
-            # --- Auto backbone selection (v0.7, §12, §54) ---------------------
+            # --- Auto backbone selection -------------------------------------
             # Reset any stale selection from a previous fit("auto") so that a
             # subsequent fit("resnet18") does not expose stale selection metadata.
             self.selection_result_ = None
@@ -511,6 +515,10 @@ class Vyntri:
                 img_train, img_val = train_ds, val_ds
                 if img_train.transform is None:
                     img_train.transform = get_transform(cfg.input_size)
+                # A cache hit skips extraction, which is what normally attaches
+                # the transform; the refinement stage needs it on val as well.
+                if img_val.transform is None:
+                    img_val.transform = get_transform(cfg.input_size)
             else:
                 # No validation — extract train only.
                 train_matrix, train_hit = self._extract(extractor, cache, train_ds, cfg)
@@ -550,8 +558,8 @@ class Vyntri:
                 return result
 
             # --- Fit projection / classifier ----------------------------------
-            # With auto selection (v0.7) the winner was already validated during
-            # selection; it is refit on train + validation (V3 41.2) instead of
+            # With auto selection the winner was already validated during
+            # selection; it is refit on train + validation instead of
             # the train-only fit below.
             if selection is not None:
                 self._install_selected_winner(selection, train_matrix, val_matrix, cfg)
@@ -645,7 +653,7 @@ class Vyntri:
             raise
 
     # ------------------------------------------------------------------
-    # Target / time-budget fit (v0.6, Master spec §29-30)
+    # Target / time-budget fit
     # ------------------------------------------------------------------
     def _fit_scheduled(
         self,
@@ -670,10 +678,10 @@ class Vyntri:
         """Run the escalation ladder, then install the winner's state.
 
         Selection is validation-only; the final test set is never touched
-        (V3 41.2). The analytic winner is refit on train + validation before
+        The analytic winner is refit on train + validation before
         being installed; the refinement winner is a budget-aware fine-tuned
         model. Every decision is recorded in ``metadata_["schedule"]``.
-        ``selection`` (v0.7) records an auto-selected backbone that was
+        ``selection`` records an auto-selected backbone that was
         resolved before the ladder ran.
         """
         n_classes = len(train_matrix.class_names)
@@ -787,7 +795,7 @@ class Vyntri:
             acc = self._val_accuracy(proj, clf, val_matrix.features, val_matrix.labels)
             return acc, time.perf_counter() - t0, {"kind": "analytic"}
         if stage == "refine_last_layer":
-            # Limited gradient refinement (V3 Stage 9 protocol: Adam, lr=1e-3,
+            # Limited gradient refinement (Adam, lr=1e-3,
             # wd=1e-4, 3 epochs, head-only), budget-aware: training stops
             # after the current epoch once the remaining ladder budget is
             # spent, keeping the best-on-validation checkpoint.
@@ -831,7 +839,7 @@ class Vyntri:
     def _install_analytic_state(
         self, train_matrix, val_matrix, cfg, whitening, selection_accuracy
     ) -> tuple:
-        """V3 41.2: refit the analytic pipeline on train + validation and
+        """Refit the analytic pipeline on train + validation and
         install state. ``selection_accuracy`` is kept as the reported
         validation accuracy (the pre-refit selection score); the refit's own
         validation score is returned for transparency and is never used for
@@ -858,7 +866,7 @@ class Vyntri:
         return refit_s, refit_val_acc
 
     def _install_analytic_winner(self, winner, train_matrix, val_matrix, cfg, schedule) -> None:
-        """Install the escalation scheduler's analytic winner (v0.6)."""
+        """Install the escalation scheduler's analytic winner."""
         whitening = cfg.adaptation if winner == "fk" else "none"
         refit_s, refit_val_acc = self._install_analytic_state(
             train_matrix, val_matrix, cfg, whitening, schedule.best_accuracy
@@ -867,7 +875,7 @@ class Vyntri:
         schedule.refit_val_acc = refit_val_acc
 
     def _install_selected_winner(self, selection, train_matrix, val_matrix, cfg) -> None:
-        """Install the auto-selected backbone's analytic fit (v0.7)."""
+        """Install the auto-selected backbone's analytic fit."""
         refit_s, refit_val_acc = self._install_analytic_state(
             train_matrix, val_matrix, cfg, cfg.adaptation, selection.selected_accuracy
         )
@@ -979,7 +987,7 @@ class Vyntri:
     # Evaluation (observational only)
     # ------------------------------------------------------------------
     def evaluate(self, test_dataset: Union[str, Path, FolderDataset]) -> EvaluationResult:
-        """Evaluate on a test dataset. Never changes model state (§21, §69).
+        """Evaluate on a test dataset. Never changes model state.
 
         Parameters
         ----------
@@ -991,7 +999,7 @@ class Vyntri:
         t0 = time.perf_counter()
         # Post-fit operations use the config the model was *fitted* with, never
         # the mutable current config: mutating model.config after fit affects
-        # only the next fit, not this model's interpretation (Master spec §18).
+        # only the next fit, not this model's interpretation.
         cfg = self._fitted_config()
 
         # Resolve test dataset.
@@ -1278,7 +1286,7 @@ class Vyntri:
         model.backbone_name_ = artifact.get("backbone_name_", config.backbone)
 
         # The saved artifact carries the user's requested config; for
-        # ``backbone="auto"`` (v0.7) the *resolved* winner lives in the fitted
+        # ``backbone="auto"`` the *resolved* winner lives in the fitted
         # metadata config, and the model must be reconstructed from that.
         resolved = model.metadata_.get("config") or config.to_dict()
         backbone_name = resolved.get("backbone") or config.backbone
@@ -1289,7 +1297,7 @@ class Vyntri:
         proj_state = artifact.get("projection")
         if proj_state is not None:
             # Reconstruct the projection from the *fitted resolved* config so
-            # SLCE (v0.8) round-trips as SLCE and FK as FK.
+            # SLCE round-trips as SLCE and FK as FK.
             whitening = resolved.get("adaptation", resolved.get("whitening", config.adaptation))
             model.projection_ = make_projection(
                 whitening=whitening,
@@ -1385,7 +1393,7 @@ class Vyntri:
         return FeatureCache(cfg.cache_dir).clear()
 
     # ------------------------------------------------------------------
-    # Continual learning (v0.2, Master spec §25-27, §49)
+    # Continual learning
     # ------------------------------------------------------------------
     def update(self, dataset: Union[str, Path, FolderDataset]) -> UpdateResult:
         """Add new training data (existing and/or new classes) analytically.
@@ -1393,7 +1401,7 @@ class Vyntri:
         Maintains sufficient statistics (``X^T X``, per-class sums/counts) in
         the raw feature space; the FK projection and the ridge classifier are
         re-solved from those statistics, so the result matches a joint refit
-        over all data (V3 Stage 7: measured equivalence). Old raw features
+        over all data up to floating-point error. Old raw features
         are never retained. ``evaluate()`` never changes this state.
 
         The fit-time validation split is not extended; to check the updated
@@ -1414,20 +1422,20 @@ class Vyntri:
             )
         t_total = time.perf_counter()
         cfg = self._fitted_config()
-        # v0.8 advanced methods that need data beyond the sufficient
-        # statistics cannot support statistics-only continual updates
-        # (Master spec §26, §86): fail clearly instead of silently degrading.
+        # Advanced methods that need data beyond the sufficient statistics
+        # cannot support statistics-only continual updates: fail clearly
+        # instead of silently degrading.
         if cfg.adaptation == "slce":
             raise ConfigurationError(
                 "model.update() requires the FK projection, but this model was "
-                "fitted with adaptation='slce' (v0.8, advanced). SLCE is not "
+                "fitted with adaptation='slce' (advanced). SLCE is not "
                 "supported by the statistics-only analytic update path. Re-fit "
                 "(model.fit) or use adaptation='fk' for continual learning."
             )
         if cfg.shrinkage == "ledoit_wolf":
             raise ConfigurationError(
                 "model.update() requires statistics-only shrinkage, but this "
-                "model used shrinkage='ledoit_wolf' (v0.8): the Ledoit-Wolf "
+                "model used shrinkage='ledoit_wolf': the Ledoit-Wolf "
                 "estimator needs raw features, which the sufficient statistics "
                 "do not carry. Re-fit (model.fit) or use shrinkage='diagonal' "
                 "for continual updates."
@@ -1571,7 +1579,7 @@ class Vyntri:
         seed: Optional[int] = None,
         progress: bool = True,
     ) -> FineTuneResult:
-        """Gradient fine-tuning (v0.5, Master spec §28, §52).
+        """Gradient fine-tuning.
 
         Trains a linear head (and optionally part or all of the backbone) on
         the fitted classes, validating on a held-out split every epoch and
@@ -1581,15 +1589,15 @@ class Vyntri:
         :meth:`update` is no longer available until :meth:`fit` is called
         again (which also restores the pretrained backbone weights).
 
-        Scopes (architecture-aware, V3 Stage 9 grouping):
+        Scopes (architecture-aware):
 
         - ``last_layer`` -- new linear head only, backbone frozen.
         - ``last_block`` -- head + the backbone's last feature block
           (ResNet ``layer4`` / MobileNet's final block).
         - ``full`` -- head + the entire backbone.
 
-        Defaults follow the V3 Stage 9 protocol (Adam, lr=1e-3, wd=1e-4,
-        3 epochs, batch 32). The final test set is never used here.
+        Defaults: Adam, lr=1e-3, wd=1e-4, 3 epochs, batch 32. The final
+        test set is never used here.
         """
         from .finetuning.scope import VALID_SCOPES
 
@@ -1630,8 +1638,8 @@ class Vyntri:
                 full = layout.train
                 if val_ds is None:
                     raise DatasetError(
-                        f"Explicit split in {dataset} has no val/ folder. Provide val/ or use "
-                        "a single folder-per-class layout and let Vyntri split it."
+                        f"Explicit split in {dataset} has no val/ folder. Provide val/ or create "
+                        "explicit splits with vyntri.data.split()."
                     )
             else:
                 raise DatasetError(

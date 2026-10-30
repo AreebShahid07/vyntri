@@ -1,4 +1,4 @@
-"""Pretrained backbone registry (Master spec §11).
+"""Pretrained backbone registry.
 
 v1.5.0 ships five backbones:
 - MobileNetV3-Small (default): CPU-friendly, fast, 576-d features

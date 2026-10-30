@@ -1,4 +1,4 @@
-"""Deterministic, hash-based stratified splitting (Master spec §14).
+"""Deterministic, hash-based stratified splitting.
 
 Each sample is assigned to a fold via ``sha256(sample_id | seed)`` bucketed
 proportionally to the fractions. Bucketing is done per class so the class
@@ -157,7 +157,7 @@ def split_manifest(
 
 
 # ======================================================================
-# Public split() API (v1.2.0)
+# Public split() API
 # ======================================================================
 
 
