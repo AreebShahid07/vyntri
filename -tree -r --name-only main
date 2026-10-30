@@ -1,0 +1,42 @@
+3c6fcca release: v1.5.0 — backbone expansion and public API cleanup
+5c8557e release: v1.4.0 explicit dataset roles and adaptation rename
+9e76bbb Fix version assertion in smoke test for 1.3.2
+720fa33 Bump version to 1.3.2
+bace39d dataset fix
+c2f9521 bump version to 1.3.1 for scheduled-fit bugfix release
+5607c02 fix: scheduled fit path unreachable from legacy folder-per-class datasets
+b48165f docs(v1.3.0): update README for stability release changes
+3eda3ac fix(v1.3.0): stability and correctness release
+2bb4019 docs(v1.2.0): update README for split() API and deprecation of implicit splitting
+3f88ea3 fix(v1.2.0): enforce test > 0, add scheduled-fit and auto-backbone tests
+9ed7505 fix: v1.2.0 — fix fit() no-re-split semantics, layout_label, tests, version
+1f9a060 ...
+5555140 feat: v1.2.0 explicit dataset splitting API
+da0d2b9 fix: add public fitted_config property, fix state docstring
+e616442 docs: fix README to match actual Vyntri 1.1.5 API
+a2fdc96 docs: rewrite README around user journey, not feature list
+dcdae1c fix: CI fail-fast:false + stabilize borderline fine-tune test
+f1a6c44 fix: CI disk cleanup for 3.9 + cache atomicity hardening
+df6135d release: v1.1.5 stabilization
+acae575 fix: v1.1.4 compatibility and quality hardening
+1007258 fix: v1.1.3 performance and resource hardening
+30b5013 fix: v1.1.2 dataset/API semantics hardening
+96d63bb fix: v1.1.0 + v1.1.1 critical correctness and state hardening
+9c8ce47 feat: vyntri 1.0.0 stable release
+0dbaebf docs: add API reference per spec §63
+138dc4b feat: add spec §81 benchmark suite
+2fb1bf0 feat: vyntri 0.9 classroom notebooks
+b2264c5 feat: vyntri 0.8 advanced analytic methods
+f1044b0 feat: vyntri 0.7 backbone auto-selection
+a75a572 feat: vyntri 0.6 target-accuracy and time-budget scheduling
+df431b6 ci: replace broken conda workflow with pip-based CI
+59c3ba8 Merge branch 'main' of https://github.com/AreebShahid07/vyntri
+b73388b publish
+fa5d302 Add GitHub Actions workflow for Python package with Conda
+5cd430f feat: vyntri 0.5 gradient fine-tuning
+d08e44d feat: vyntri 0.4 backbone registry (resnet18, resnet50)
+14a3065 feat: vyntri 0.3 advanced configuration layer
+51d1236 ...
+b38c4d7 feat: vyntri 0.2 continual learning via sufficient statistics
+ec3de27 ...
+cccc398 feat: vyntri 0.1 public library core
