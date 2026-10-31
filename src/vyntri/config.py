@@ -3,7 +3,7 @@
 Every public parameter is validated here. Defaults are documented in the
 README:
 
-- ``backbone="mobilenet_v3_small"`` -- default; v1.5.0 also ships
+- ``backbone="mobilenet_v3_small"`` -- default; Vyntri also ships
   ``"resnet18"``, ``"resnet50"``, ``"efficientnet_b0"``, and
   ``"convnext_tiny"`` via the shared registry. ``"auto"`` selects at fit time.
 - ``adaptation="fk"`` + ``shrinkage="diagonal"`` -- the default analytic

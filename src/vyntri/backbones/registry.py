@@ -1,6 +1,6 @@
 """Pretrained backbone registry.
 
-v1.5.0 ships five backbones:
+Five backbones are registered (EfficientNet-B0 and ConvNeXt-Tiny since v1.5.0):
 - MobileNetV3-Small (default): CPU-friendly, fast, 576-d features
 - ResNet18: 512-d, moderate capacity
 - ResNet50: 2048-d, highest capacity among ResNets

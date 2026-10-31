@@ -362,6 +362,14 @@ pip install vyntri
 
 ## Migration notes
 
+### v1.5.1: Patch release
+
+No public API changes; upgrading from v1.5.0 needs no code changes.
+
+- **Fix:** a scheduled `fit()` (`target_accuracy=` / `max_time_seconds=`) no longer crashes in the `refine_last_layer` stage when validation features come from the feature cache.
+- The "explicit split has no `val/` folder" error now points to `vyntri.data.split()`.
+- Documentation, examples, notebooks, and the benchmark script updated to match the current API.
+
 ### v1.5.0: Backbone expansion and API cleanup
 
 - **New backbones:** `efficientnet_b0` (1280-d) and `convnext_tiny` (768-d)

@@ -46,6 +46,20 @@ jobs:
         run: |
           python -m pip install --upgrade build
 
+      - name: Verify tag matches package version
+        run: |
+          python - <<'EOF'
+          import os, re, sys, tomllib
+          tag = os.environ["GITHUB_REF_NAME"]
+          with open("pyproject.toml", "rb") as f:
+              meta_version = tomllib.load(f)["project"]["version"]
+          with open("src/vyntri/_version.py", encoding="utf-8") as f:
+              runtime_version = re.search(r'__version__ = "([^"]+)"', f.read()).group(1)
+          print(f"tag={tag} pyproject={meta_version} runtime={runtime_version}")
+          if tag != f"v{meta_version}" or meta_version != runtime_version:
+              sys.exit("Tag, pyproject.toml version, and vyntri.__version__ must all agree.")
+          EOF
+
       - name: Build package
         run: |
           python -m build
