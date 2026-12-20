@@ -510,8 +510,14 @@ class Vyntri:
 
             if has_val:
                 # Explicit validation — extract train and val separately.
-                train_matrix, train_hit = self._extract(extractor, cache, train_ds, cfg)
-                val_matrix, val_hit = self._extract(extractor, cache, val_ds, cfg)
+                train_matrix, train_hit = self._extract(
+                    extractor, cache, train_ds, cfg,
+                    progress=progress, desc="Extracting train features",
+                )
+                val_matrix, val_hit = self._extract(
+                    extractor, cache, val_ds, cfg,
+                    progress=progress, desc="Extracting validation features",
+                )
                 img_train, img_val = train_ds, val_ds
                 if img_train.transform is None:
                     img_train.transform = get_transform(cfg.input_size)
@@ -521,7 +527,10 @@ class Vyntri:
                     img_val.transform = get_transform(cfg.input_size)
             else:
                 # No validation — extract train only.
-                train_matrix, train_hit = self._extract(extractor, cache, train_ds, cfg)
+                train_matrix, train_hit = self._extract(
+                    extractor, cache, train_ds, cfg,
+                    progress=progress, desc="Extracting train features",
+                )
                 # Create a dummy val_matrix for downstream code.
                 val_matrix = FeatureMatrix(
                     features=np.zeros((0, train_matrix.feature_dim), dtype=train_matrix.features.dtype),
@@ -1753,7 +1762,16 @@ class Vyntri:
             return Config.from_dict(saved)
         return self.config
 
-    def _extract(self, extractor, cache, dataset: FolderDataset, cfg) -> tuple:
+    def _extract(
+        self,
+        extractor,
+        cache,
+        dataset: FolderDataset,
+        cfg,
+        *,
+        progress: bool = False,
+        desc: str = "Extracting features",
+    ) -> tuple:
         """Extract features with caching. Returns ``(FeatureMatrix, from_cache)``."""
         key = cache_key(
             dataset.identity,
@@ -1765,7 +1783,9 @@ class Vyntri:
             cached = cache.get(key)
             if cached is not None:
                 return cached, True
-        matrix = extractor.extract(dataset, dtype=cfg.dtype)
+        matrix = extractor.extract(
+            dataset, dtype=cfg.dtype, progress=progress, desc=desc
+        )
         if cfg.cache_enabled:
             cache.put(key, matrix)
         return matrix, False

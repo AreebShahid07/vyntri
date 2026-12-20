@@ -14,6 +14,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
+from tqdm.auto import tqdm
 
 from ..backbones import get_transform, transform_identity
 from ..data.dataset import FolderDataset
@@ -55,8 +56,14 @@ class FeatureExtractor:
         dataset: FolderDataset,
         *,
         dtype: str = "float32",
+        progress: bool = False,
+        desc: str = "Extracting features",
     ) -> FeatureMatrix:
-        """Extract features for the whole dataset, returning a FeatureMatrix."""
+        """Extract features for the whole dataset, returning a FeatureMatrix.
+
+        When ``progress`` is true, a progress bar shows the completed and
+        remaining batches, with elapsed time, ETA and speed.
+        """
         if getattr(dataset, "transform", None) is None:
             dataset.transform = self.transform
 
@@ -76,8 +83,17 @@ class FeatureExtractor:
         acc_l: List[np.ndarray] = []
         acc_s: List[np.ndarray] = []
         try:
+            iterator = loader
+            if progress:
+                iterator = tqdm(
+                    loader,
+                    total=len(loader),
+                    desc=desc,
+                    unit="batch",
+                    dynamic_ncols=True,
+                )
             with torch.no_grad():
-                for images, labels, sample_ids in loader:
+                for images, labels, sample_ids in iterator:
                     images = images.to(self.device)
                     feats = self.backbone(images)
                     if feats.ndim > 2:
