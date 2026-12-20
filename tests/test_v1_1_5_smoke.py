@@ -18,10 +18,6 @@ from vyntri.exceptions import ConfigurationError, EvaluationError
 from conftest import make_image_dataset, make_split_dataset
 
 
-def test_version_is_1_5_1():
-    assert __version__ == "1.5.1"
-
-
 def test_runtime_version_matches_pyproject():
     pyproject = (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
     match = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.MULTILINE)
